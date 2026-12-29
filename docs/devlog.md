@@ -40,3 +40,31 @@ $ pnpm yf init --yes
 
 - `@yfcode/contracts` 的 schema / digest 工具可直接用于模型结构化输出校验与会话摘要。
 - `@yfcode/core` 的 `Redactor` 应注册 `resolveApiKey()` 得到的 key，并注入 `SessionLog`、`ArtifactStore`、`Ledger` 事件写入路径。
+
+## M2 · 引擎与 Solo（2026-12-29）— 代码与离线验证完成，真实模型 smoke 待 key
+
+**交付**
+
+- `@yfcode/engine`：
+  - `OpenAiCompatibleGateway`（Vercel AI SDK `ai@7.1.22` + `@ai-sdk/openai-compatible@3.0.112`）：流式 text / reasoning / tool-call / usage / finish 事件映射；系统消息经 AI SDK 的 `instructions` 传入；`auth / rate_limit / quota / network / model_error / protocol / aborted` 错误分类；未产生任何输出前对 429/5xx/网络错误最多 2 次指数退避；AbortSignal 取消；支持注入 `sleep` 便于测试。
+  - `AgentLoop`：流式模型调用 → 工具按序执行 → 结果回填 → 循环；`maxSteps`；`steer()` / `followUp()` 队列；`interrupt()`；观察者回调；每个模型可见请求/响应与每次工具调用、审批、拒绝写入 `SessionLog`（redact）；超长工具结果截断并落 `ArtifactStore`。
+  - `ToolPolicy`：read/write 限工作区根内且经 `realpath` 防 symlink/junction 逃逸；写操作拒绝 `.git` 内部；exec 普通命令 `ask`、危险命令（`rm -rf`、`git push`、`curl | sh`、`Remove-Item -Recurse -Force`、`git reset --hard` 等）永远 `ask` 且无缓存键；会话级"同类命令始终允许"仅存内存、不跨会话、不缓存带 shell 链或选项开关的命令。
+  - Worker 工具：`read_file`（行号/offset/limit/二进制检测）、`write_file`、`edit_file`（唯一匹配或 `replaceAll`）、`glob`（忽略 node_modules/.git）、`grep`（正则 + glob + maxResults）、`bash`（Windows PowerShell / POSIX bash；默认 60s 超时；`taskkill /T /F` 或进程组杀整棵进程树；环境变量剔除密钥；输出尾部 + 全量 artifact）。
+  - `buildWorkerSystemPrompt` / `readAgentsMd`：Worker 指令 + `AGENTS.md`（截断 8 KB）。
+- CLI：`yf solo "<goal>"` 单轮就地编码；`yf solo` REPL（`/new`、`/exit`）；终端审批 `[a]允许一次 / [s]本会话始终允许同类 / [d]拒绝（默认）`，非交互无审批器一律拒绝；流式输出、工具活动行、结束打印 git diff 统计与未跟踪文件；会话 JSONL 落盘 `~/.yf/sessions/<id>.jsonl`；未配置 key 时退出码 2 并给出可读提示。
+
+**验证**
+
+- `pnpm typecheck` 通过。
+- `pnpm test`：15 个测试文件、111 通过 / 1 跳过（POSIX-only 进程树用例在 Windows 跳过；Windows 版进程树超时用例通过）。M2 新增 47 个用例（46 通过 + 1 跳过）：policy（命令分类/路径逃逸/junction/会话允许/危险命令）、shell（scrub env/正常执行/超时杀进程树/abort）、tools（六个工具全部行为）、gateway（本地假 OpenAI SSE 服务：文本流+usage、tool-call 分片+工具结果回传、429 重试、401 auth、503 重试耗尽、预取消）、AgentLoop（文本、工具调用、未知工具/非法参数、fail-closed、deny/allow_session、maxSteps、followUp、steer、取消、错误、截断+artifact）、Solo（就地修改+diff+会话日志、审批/会话记忆、拒绝、非交互拒绝、缺 key、REPL `/new`、非 git 目录、CLI 退出码）。
+- 手工：`pnpm yf solo --help` 正常；无 key 执行 `pnpm yf solo "打个招呼"` 输出可读错误并以退出码 2 结束。
+
+**未完成 / 待用户**
+
+- T2.7 真实模型 smoke 未跑：本机 `~/.yf/config.yaml` 不存在且环境变量 `OPENCODE_API_KEY` 未设置。需要用户按约定填好 key 后执行 `pnpm yf solo "<小任务>"` 验证 OpenCode Go 端点、模型工具调用质量（R1/R2）并回填本节。
+
+**决定与偏差**
+
+- AI SDK 7 不接受在 `messages` 里放 system 角色，网关改为把所有 system 消息合并后经 `instructions` 选项传入，其余消息保持模型无关格式。
+- `commandCacheKey` 对带 `-` 选项开头的命令（如 `node -e ...`、`pnpm -C ...`、`powershell -Command ...`）不生成缓存键，防止 `[s]` 把 `node -e` 之类的任意代码执行归为同一类而放的过宽；只对 `程序 + 普通子命令`（如 `pnpm test`、`git status`）记忆。
+- Solo 不写 Ledger 的 run/task/attempt 投影，仅落 `SessionLog` JSONL 与 `ArtifactStore`（与 v4-plan §15 一致）。

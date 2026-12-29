@@ -7,6 +7,7 @@
   "dependencies": {
     "@yfcode/contracts": "workspace:*",
     "@yfcode/core": "workspace:*",
+    "@yfcode/engine": "workspace:*",
     "@yfcode/orchestrator": "workspace:*",
     "commander": "^15.1.0",
     "yaml": "^2.9.1"

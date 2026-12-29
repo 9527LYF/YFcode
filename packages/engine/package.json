@@ -8,7 +8,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.112",
     "@yfcode/contracts": "workspace:*",
-    "@yfcode/core": "workspace:*"
+    "@yfcode/core": "workspace:*",
+    "ai": "^7.1.22",
+    "fast-glob": "^3.3.3",
+    "zod": "^4.6.7"
   }
 }

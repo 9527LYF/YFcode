@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
+import { runSolo } from "./commands/solo.js";
 import { VERSION } from "./version.js";
 
 interface GlobalOptions {
@@ -24,6 +25,21 @@ export function createProgram(): Command {
     .action(async (options: { yes: boolean }, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
       const result = await runInit({ cwd: globals.cwd, yes: options.yes });
+      process.exitCode = result.exitCode;
+    });
+
+  program
+    .command("solo [goal...]")
+    .description("Solo 模式：原生 Agent 在当前仓库就地编码（读写仓库内文件、命令逐条审批）")
+    .option("--model <id>", "覆盖使用的模型 id")
+    .action(async (goalParts: string[], options: { model?: string }, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      const goal = goalParts.join(" ").trim();
+      const result = await runSolo({
+        cwd: globals.cwd,
+        ...(goal.length > 0 ? { goal } : {}),
+        ...(options.model ? { model: options.model } : {}),
+      });
       process.exitCode = result.exitCode;
     });
 

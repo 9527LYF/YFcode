@@ -1,2 +1,9 @@
-// @yfcode/engine — AgentLoop, ModelGateway, tool registry, ToolPolicy (implemented in M2).
-export {};
+export * from "./agent-loop.js";
+export * from "./errors.js";
+export * from "./gateway.js";
+export * from "./path-utils.js";
+export * from "./policy.js";
+export * from "./prompts.js";
+export * from "./shell.js";
+export * from "./tools.js";
+export * from "./types.js";
