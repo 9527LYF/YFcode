@@ -1,0 +1,69 @@
+# YFcode
+
+**YFcode 是一个本地优先、模型无关的原生编码 Agent + Agent 车队工作台：一个引擎、两个座位（Driver / Worker）；驾驶员只读，负责规划、派单与验收，Worker 在隔离 worktree 里干活；交付必须带着可复核的证据回来。**（依据 `package.json` 的 description 与 [docs/agent-design.md §1](docs/agent-design.md)）
+
+关键词：角色纯粹、可换脑续驾、证据门禁、异构 Worker。
+
+## 两个座位、两种模式
+
+| 座位 | 权限与职责 | 对应模式 |
+|---|---|---|
+| Driver（驾驶员） | 只读仓库 + 编排工具，**没有任何写文件/执行命令的工具**；出计划与任务合同、派单、读证据验收 | `yf run` |
+| Worker | 读写仓库文件、执行命令（逐工具审批，危险动作必确认），按合同交付证据 | `yf solo`（Solo 模式即 Worker 座位）、`yf run` 的派单对象 |
+
+- **Solo**：`yf solo` —— 原生 Worker 在当前仓库就地编码，逐工具审批，结束给出工作区 diff。
+- **Convoy**：`yf run` —— Driver 只读规划并冻结任务合同，Worker 在隔离 worktree 执行，L0 验证（跑冻结命令 + 范围检查）后交付 `EvidenceBundle` 与证据卡，由用户决定合并/打回。
+
+## 环境要求
+
+- Node.js >= 22（见 `package.json` 的 `engines`）
+- pnpm（`packageManager` 为 `pnpm@11.10.0`）
+- git（`yf init` 会确保仓库存在，Convoy 的 worktree 依赖 git）
+
+## 当前已实现的 CLI 命令
+
+命令入口见 `apps/cli/src/index.ts`。开发期可用 `pnpm yf <command>` 直接运行源码（`scripts.yf` = `tsx apps/cli/src/index.ts`）。
+
+全局选项：
+
+- `--cwd <dir>`：在指定目录执行（默认当前目录）
+- `-V, --version`：输出版本号
+
+| 命令 | 作用 | 选项 |
+|---|---|---|
+| `yf init` | 初始化仓库：确保 git 仓库并生成 `.yf/project.yaml` | `--yes` 跳过交互确认，直接写入配置 |
+| `yf solo [goal...]` | Solo 模式：原生 Agent（Worker 座位）在当前仓库就地编码，逐工具审批 | `--model <id>` 覆盖模型；不带 `goal` 时进入交互式多轮 REPL（`/new` 新会话、`/exit` 退出） |
+| `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同，Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（当前仅 `native`；`codex` 计划在 M4 接入）；`--model <id>` 覆盖 Driver 模型 |
+| `yf runs` | 列出本仓库的 Runs | — |
+| `yf runs show <runId>` | 查看某个 Run 的状态、证据与事件时间线 | — |
+
+示例：
+
+```bash
+pnpm yf init --yes
+pnpm yf solo "修复 xxx 的失败测试"
+pnpm yf solo
+pnpm yf run "修某个测试" --worker native
+pnpm yf runs
+pnpm yf runs show <runId>
+```
+
+> 说明：模型调用走 OpenAI 兼容的 `ModelGateway`，默认 provider 为 OpenCode Go（默认模型 `deepseek-v4.1-flash`）；需要设置环境变量 `OPENCODE_API_KEY`，或在 `~/.yf/config.yaml` 的 `provider.openai-compatible.apiKey` 中填写（见 `packages/core/src/config.ts`）。未实现的命令/特性不在本文档承诺范围内。
+
+## 开发与验证
+
+```bash
+pnpm install     # 安装依赖
+pnpm test        # vitest run
+pnpm typecheck   # tsc -p tsconfig.json --noEmit
+```
+
+`pnpm test` 与 `pnpm typecheck` 也登记在本仓库 `.yf/project.yaml` 的 `commands` 中，作为 Convoy 验证阶段可引用的命令名（`test`、`typecheck`）。
+
+## 文档入口
+
+文档地图见 [docs/README.md](docs/README.md)。要点：
+
+- [docs/agent-design.md](docs/agent-design.md)：定位与架构总览（第一次了解项目从这里开始）
+- [docs/v4-plan.md](docs/v4-plan.md)：**唯一开发基线**（决策、协议、工具、编排、验证、CLI、配置、测试与路线）
+- [docs/skeleton-tasks.md](docs/skeleton-tasks.md)：骨架里程碑与逐日任务
