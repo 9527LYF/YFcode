@@ -123,3 +123,15 @@ $ pnpm yf init --yes
 
 - `pnpm typecheck` 通过；`pnpm test`：26 个测试文件、173 通过 / 1 跳过（174）。
 - 新增 19 个用例：parser（成功 fixture、分块输入、未知/畸形行逐字保留、乱序、错误事件）、`codexChildEnv`、`detectCodex`、runner（fake CLI 成功/非零/stderr/exit-0 error/超时杀进程/缺失 CLI，断言参数与 stdin prompt、CODEX_* 与密钥剥离、artifact/SessionLog）、orchestrator Codex 集成（成功→verified→合并到集成分支、越界→needs_review、exit3→error、超时→error、缺失 CLI→error）、CLI（`--worker codex` 经真实适配器 + fake CLI 跑通并显示 `Worker: codex 0.180.0-fake`）。
+
+**真实 Codex smoke（2026-12-29，D:\YFcode，完成）**
+
+- 干净基线 `1bceed9` 上执行 `node --import tsx apps/cli/src/index.ts run --worker codex "在仓库根目录创建 .gitattributes 文件，统一文本文件换行：内容包含 * text=auto eol=lf，并确保常见二进制文件（如 *.png、*.jpg）标记为 binary。只创建该文件，不要修改其他文件。"`。
+- 流程：真实 Driver 出 PlanCard（范围 `.gitattributes`，验证 `test` + `typecheck`）→ 用户 `y` → worktree 执行 `setup`（`pnpm install --frozen-lockfile --prefer-offline`）→ `CodexWorkerRunner` 检测到 `codex 0.180.0`，以 `codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -` + stdin prompt 运行 → Codex 在 worktree 内执行多条 PowerShell 检查、用 apply_patch 创建 48 行 `.gitattributes`、运行 `pnpm typecheck` 通过、运行 `pnpm test` 失败（见下）→ 退出码 0，归一化事件写入独立 SessionLog，raw stdout/stderr 入 artifact → 验证器在 Codex 沙箱外独立运行 `pnpm test` exit 0（72.2s，26 文件 173 通过 / 1 跳过）与 `pnpm typecheck` exit 0（5.7s），范围检查通过 → **verified**（Worker：`codex 0.180.0`；tokens 112154 in / 4134 out）→ ResultCard 用户 `m` 合并到 `yf/integration/2749`，随后快进合并到 `main`（`75b3c7a`，`.gitattributes` 入库）。
+- **R3 结论（原生 Windows / Codex 0.180.0 实测）**：
+  1. `codex exec` 没有 `-a/--ask-for-approval`；正确写法是 `-c 'approval_policy="never"'` + `-s workspace-write`。
+  2. Windows `.cmd` shim 不接受含换行的命令行参数（`Arguments cannot contain line breaks when executed through cmd.exe`）；prompt 必须经 stdin（末尾 `-`）传入。
+  3. 嵌套在另一个 Codex 运行时里执行时，宿主注入的 `CODEX_*` 环境变量会让子 Codex 误用宿主 app-runtime provisioning 并报 `app runtime provisioning service is unavailable`（文件写入、命令执行全部失败）；`codexChildEnv` 剥离除 `CODEX_HOME` 外的 `CODEX_*` 后恢复正常。
+  4. Codex 自带的 Windows `workspace-write` 沙箱允许工作区内 `file_change` / `command_execution`，但拦截本地回环网络（`gateway.test.ts` 绑 `127.0.0.1` 报 `EACCES`）以及部分进程树/临时目录清理（`EPERM`），导致 Codex Worker 在沙箱内自跑 `pnpm test` 出现 9 个环境性失败；它如实汇报了失败。验证器在沙箱外独立重跑全部通过，说明"Worker 自述不是证据、证据门禁为准"的设计价值；后续 Codex 任务若依赖本地回环测试需知悉该沙箱限制。
+  5. 观察：Codex 产出的 `.gitattributes` 内容完整且全部 LF；CLI 中 Codex 事件会显示为 `command_execution`/`file_change` 工具行（已截断过长命令，避免刷屏）。
+- 失败/越界路径：由 fake codex 集成测试覆盖（越界改动 → needs_review；非 0 退出 → error；超时 → 杀进程树并 error；缺失 CLI → error；exit-0 带 error/turn.failed → failed）；未再消耗真实 Codex 额度跑失败任务。

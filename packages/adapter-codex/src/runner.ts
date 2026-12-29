@@ -168,12 +168,13 @@ export class CodexWorkerRunner {
         if (event.itemType === "agent_message" && event.text) observer?.onTextDelta?.(event.text);
         if (event.toolName) {
           const id = event.itemId ?? "codex_item";
-          observer?.onToolStarted?.({ id, name: event.toolName, arguments: { command: event.toolDetail ?? "" } });
+          const detail = (event.toolDetail ?? "").slice(0, 160);
+          observer?.onToolStarted?.({ id, name: event.toolName, arguments: { command: detail } });
           observer?.onToolFinished?.({
             toolCallId: id,
             toolName: event.toolName,
             isError: Boolean(event.isError),
-            preview: (event.toolDetail ?? "").slice(0, 160),
+            preview: detail,
             durationMs: 0,
           });
         }
