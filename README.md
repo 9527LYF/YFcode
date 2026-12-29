@@ -33,7 +33,7 @@
 |---|---|---|
 | `yf init` | 初始化仓库：确保 git 仓库并生成 `.yf/project.yaml` | `--yes` 跳过交互确认，直接写入配置 |
 | `yf solo [goal...]` | Solo 模式：原生 Agent（Worker 座位）在当前仓库就地编码，逐工具审批 | `--model <id>` 覆盖模型；不带 `goal` 时进入交互式多轮 REPL（`/new` 新会话、`/exit` 退出） |
-| `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同，Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（当前仅 `native`；`codex` 计划在 M4 接入）；`--model <id>` 覆盖 Driver 模型 |
+| `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同，Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（`native` 或 `codex`）；`--model <id>` 覆盖 Driver 模型 |
 | `yf runs` | 列出本仓库的 Runs | — |
 | `yf runs show <runId>` | 查看某个 Run 的状态、证据与事件时间线 | — |
 

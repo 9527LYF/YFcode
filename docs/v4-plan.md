@@ -37,7 +37,7 @@
 | D4 | 交互与平台 | CLI 优先，Web Crew Chat 后置；原生 Windows 优先（本机 `claude`、`codex` 原生安装，WSL 里没有 Ubuntu 发行版），WSL 可选。 |
 | D5 | 引擎路线 | 自写薄 AgentLoop + 自家 ModelGateway；模型接入层用成熟 MIT 库（首选 Vercel AI SDK Core，备选 pi-ai）；不 fork pi/opencode/DSH。 |
 | D6 | 模型接入 | 先做 OpenAI 兼容协议；默认 provider 为用户的 OpenCode Go 套餐：`baseUrl = https://opencode.ai/inference/go/openai/v1`、key 来自 `OPENCODE_API_KEY` 或 `~/.yf/config.yaml`、默认模型 id `deepseek-v4.1-flash`（DeepSeek V4.1 Flash 1214）；`models.driver` / `models.worker` 分角色可配。订阅制：记 token 用量、美元标 `unknown`，按 Go 套餐 rolling/weekly/monthly 额度理解。 |
-| D7 | 第一个外部 Worker | Codex。骨架走非交互 `codex exec --json -s workspace-write -a never --cd <worktree>`；不接 app-server、运行中审批转发、steer。 |
+| D7 | 第一个外部 Worker | Codex。骨架走非交互 `codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -`（prompt 经 stdin 传入；实测 0.180.0 的 `exec` 不接受 `-a`）；不接 app-server、运行中审批转发、steer。 |
 | D8 | Driver 编排形态 | 进程内原生 tool-calling：编排工具直接注册进自家 AgentLoop，与 Worker 工具同一套审批/事件管线；MCP server / CLI 桥 / structured-output 降级移出骨架。 |
 | D9 | 招牌创新 | **可换脑续驾 + 驾驶员不碰代码**；证据门禁是地基。 |
 | D10 | Solo vs Convoy | Solo 在当前仓库就地写；Convoy 的 Worker 一律在独立 worktree 写。 |
@@ -380,7 +380,7 @@ Attempt.status:  created → running → submitted → verifying → verified | 
 ### 9.2 Codex Worker（骨架唯一外部 Worker）
 
 - **检测**：`codex --version`；不可用则 `task_dispatch` 报明确错误并回到 Driver/用户。
-- **启动**：`codex exec --json -s workspace-write -a never --cd <worktree> <prompt>`（prompt 经 stdin 也可；实现取更稳的一种并记录）。不继承 YF 的控制面/模型 key（`OPENCODE_API_KEY` 等从子进程 env 移除），保留用户正常环境以使用其已登录的 Codex 自身认证。
+- **启动**：`codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -`，prompt 写入 stdin（实测 0.180.0 的 `exec` 子命令没有 `-a`；且 Windows `.cmd` shim 不接受含换行的命令行参数）。子进程环境剔除密钥（`OPENCODE_API_KEY` 等），并剔除宿主注入的 `CODEX_*` 运行时变量、仅保留 `CODEX_HOME`，避免嵌套在另一个 Codex 会话中时误用宿主的 provisioning 管道。
 - **提示**：合同简报（goal、brief、allowedPaths、mustNotEdit、可用的验证命令名对应的 argv 文本、feedback）+ "只在该 worktree 内改动，完成后用一段话总结"。
 - **输出**：stdout JSONL 原始内容存 artifact（`rawLogRef`）；按行解析事件并归一化为 `worker.event` 摘要（线程/回合开始结束、工具/命令/文件变更的 item、usage、错误）；解析不了的行保留原始文本，不致命。stderr 存 artifact。
 - **收尾**：进程退出码 + 最后 assistant 消息（若有）作为 `summary`；非 0 退出 → Attempt `failed`（保留日志与 diff 供排查）；超时 → 杀进程树并标 `failed/interrupted`。
@@ -647,7 +647,7 @@ verification:
 |---|---|---|---|
 | R1 | OpenCode Go 的 `OPENCODE_API_KEY` 直连 `/inference/go/openai/v1` 是否需要额外组织头；额度是否够跑 Driver+Worker | **已实测（M2）**：不需要组织头，但必须带会话亲和头 `x-opencode-session`（同一对话复用，另附 `x-opencode-session-id`/`x-session-affinity`/`X-Session-Id`）；已在网关实现并 smoke 通过；额度仍按 rolling/weekly/monthly 观察 | 不需要补齐组织头；若额度不足按错误分类 `quota` 提示并换模型/端点 |
 | R2 | `deepseek-v4.1-flash` 在 Driver 编排工具循环里是否稳定（漏调工具、参数不合 schema、空转） | 骨架 D4 起的真实 run | 换同套餐另一个模型（配置一行）；收紧提示词与 schema；必要 `maxSteps` 兜底 |
-| R3 | Codex 在原生 Windows 的 `workspace-write` 沙箱与 `codex exec --json` 行为（是否需 `--skip-git-repo-check`、网络/权限失败形态） | D6–D8 真实 smoke + 录 fixture | 降低到 `read-only` 只跑只读任务不行则保留 native Worker 为主，Codex 标实验性；或 Windows 上用 WSL 跑 Codex |
+| R3 | Codex 在原生 Windows 的 `workspace-write` 沙箱与 `codex exec --json` 行为 | **M4 已校准**：`exec` 需 `-c 'approval_policy="never"'`（无 `-a`）；prompt 必须走 stdin（含换行的参数经 `.cmd` 会失败）；必须剥离宿主 `CODEX_*` 变量（否则嵌套运行时出现 "app runtime provisioning service is unavailable"）；真实 sandbox 表现见 devlog M4 | 若特定机器沙箱不可用，退回 native Worker 或让 Codex Worker 标为实验性 |
 | R4 | worktree + pnpm/node_modules 在 Windows 上的可用性、验证命令耗时 | D3 workspace 集成测试 | 直接复用主仓库 `node_modules` 的 junction/硬链接或配置 setup 命令 |
 | R5 | 订阅制额度：批量/重做会吃 rolling/weekly/monthly 限额 | 记录 token 用量，超限分类 `quota` | 追加其他 provider、降低 `maxSteps`、限制重做次数 |
 | R6 | 上游商品化（Claude Code/Codex 自带 subagents/worktree/background agents） | 持续关注 | 护城河钉在跨厂商中立 + 本地优先 + 可换脑飞行状态 + 证据交付；把上游能力当 Worker 接入 |

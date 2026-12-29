@@ -1,0 +1,7 @@
+{"type":"turn.started"}
+this line is not json at all
+{"type":"future.event","foo":1,"bar":[1,2,3]}
+{"hello":"world"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"暴风雨前的平静。"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"node -e \"process.exit(2)\"","aggregated_output":"boom\n","exit_code":2,"status":"failed"}}
+{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":7,"reasoning_output_tokens":0}}

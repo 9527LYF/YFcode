@@ -59,6 +59,15 @@ importers:
       '@yfcode/core':
         specifier: workspace:*
         version: link:../core
+      '@yfcode/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@yfcode/workspace':
+        specifier: workspace:*
+        version: link:../workspace
+      cross-spawn:
+        specifier: ^8.0.0
+        version: 8.0.0
 
   packages/contracts:
     dependencies:

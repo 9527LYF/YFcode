@@ -81,6 +81,8 @@
 
 ## M4 · Codex Worker（D9–D11）
 
+> 状态：**已完成（2026-12-29）**。T4.1–T4.6 全部完成；fixture replay、假 `codex` 可执行集成测试与真实 Codex smoke 见 `docs/devlog.md` 的 M4 条目。
+
 目标：同一个合同能交给 Codex 干，产出同样的证据闭环。
 
 - [ ] **T4.1 适配器接口与检测**：`WorkerAdapter` 抽象（native/codex 共用 dispatch 接口）；`codex --version` 检测与不可用报错。

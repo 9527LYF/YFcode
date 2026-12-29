@@ -9,6 +9,7 @@ import { runRunsList, runRunsShow } from "../src/commands/runs.js";
 import type { LinePrompter } from "../src/terminal.js";
 import {
   ScriptedGateway,
+  createFakeCodexCommand,
   dispatchCall,
   fixCalcToolCall,
   makeConvoyRepo,
@@ -248,12 +249,59 @@ describe("yf run / yf runs (CLI layer)", () => {
     expect(missingKey.status).toBe(2);
     expect(missingKey.stderr).toContain("OPENCODE_API_KEY");
 
-    const codex = spawnSync(process.execPath, ["--import", "tsx", cliPath, "--cwd", fixture.repo, "run", "--worker", "codex", "修复 add"], {
+    const bogus = spawnSync(process.execPath, ["--import", "tsx", cliPath, "--cwd", fixture.repo, "run", "--worker", "bogus", "修复 add"], {
       cwd: repoRoot,
       encoding: "utf8",
       env: { ...env, OPENCODE_API_KEY: "sk-dummy-not-used" },
     });
-    expect(codex.status).toBe(2);
-    expect(codex.stderr).toContain("M4");
+    expect(bogus.status).toBe(2);
+    expect(bogus.stderr).toContain("不支持的 --worker");
+  });
+
+  it("dispatches to the real Codex worker adapter (fake codex executable) and shows its version on the ResultCard", async () => {
+    const fixture = repo();
+    const fakeCodex = createFakeCodexCommand(path.join(fixture.base, "fake-codex-bin"));
+    const previousMode = process.env.FAKE_CODEX_MODE;
+    const previousLog = process.env.FAKE_CODEX_LOG;
+    const fakeLog = path.join(fixture.base, "fake-codex-call.json");
+    process.env.FAKE_CODEX_MODE = "success";
+    process.env.FAKE_CODEX_LOG = fakeLog;
+    try {
+      const driver = new ScriptedGateway([
+        planSubmitCall(planDraft({ workerKind: "codex" })),
+        dispatchCall(),
+        textEvents("Codex Worker 已修复并验证通过。"),
+      ]);
+      const prompter = new ScriptedPrompter(["y", "m"]);
+      const out = collector();
+      const result = await runConvoyCommand({
+        cwd: fixture.repo,
+        goal: "修复 add 函数",
+        env: envFor(fixture),
+        paths: fixture.paths,
+        isTTY: false,
+        prompter,
+        gatewayFor: (role) => (role === "driver" ? driver : new ScriptedGateway([])),
+        codexCommand: fakeCodex,
+        write: out.write,
+        printError: out.printError,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(out.text).toContain("Worker: codex 0.180.0-fake");
+      expect(out.text).toContain("VERIFIED");
+      expect(out.text).toContain("✓ test");
+      expect(out.text).toContain(`Run ${result.runId} 已完成`);
+      expect(driver.requests).toHaveLength(3);
+      expect(readFileSync(path.join(fixture.repo, "src", "calc.js"), "utf8")).toBe("exports.add = (a, b) => a - b;\n");
+      const call = JSON.parse(readFileSync(fakeLog, "utf8")) as { args: string[]; prompt: string; hasOpenCodeKey: boolean };
+      expect(call.hasOpenCodeKey).toBe(false);
+      expect(call.args.at(-1)).toBe("-");
+      expect(call.prompt).toContain("修复 add 函数");
+    } finally {
+      if (previousMode === undefined) delete process.env.FAKE_CODEX_MODE;
+      else process.env.FAKE_CODEX_MODE = previousMode;
+      if (previousLog === undefined) delete process.env.FAKE_CODEX_LOG;
+      else process.env.FAKE_CODEX_LOG = previousLog;
+    }
   });
 });

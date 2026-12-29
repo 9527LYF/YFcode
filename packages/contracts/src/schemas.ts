@@ -103,6 +103,7 @@ export const deliverableEnvelopeSchema = z.object({
   attemptId: z.string().min(1),
   status: deliverableStatusSchema,
   workerKind: concreteWorkerKindSchema,
+  workerVersion: z.string().min(1).optional(),
   branch: z.string().min(1),
   worktreePath: z.string().min(1),
   baseCommit: gitObjectIdSchema,
@@ -217,6 +218,12 @@ export const evidenceBundleSchema = z.object({
   branch: z.string().min(1),
   diffRef: artifactRefSchema,
   changedFiles: z.array(changedFileSchema),
+  worker: z
+    .object({
+      kind: concreteWorkerKindSchema,
+      version: z.string().min(1).optional(),
+    })
+    .optional(),
   verification: verificationRecordSchema,
   verdict: evidenceVerdictSchema,
   cost: z.object({

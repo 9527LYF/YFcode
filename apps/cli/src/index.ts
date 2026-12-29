@@ -48,7 +48,7 @@ export function createProgram(): Command {
   program
     .command("run <goal...>")
     .description("Convoy 模式：Driver 只读规划并签合同，Worker 在隔离 worktree 执行，验证后交付证据")
-    .option("--worker <kind>", "指定 Worker 类型（native；codex 将在 M4 接入）")
+    .option("--worker <kind>", "指定 Worker 类型（native 或 codex，默认取配置）")
     .option("--model <id>", "覆盖 Driver 模型 id")
     .action(async (goalParts: string[], options: { worker?: string; model?: string }, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();

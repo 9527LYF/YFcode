@@ -46,6 +46,7 @@ import {
   type ToolExecutionResult,
 } from "@yfcode/engine";
 import { GitWorkspace, runArgv, scrubEnv, type CollectSubmissionResult } from "@yfcode/workspace";
+import { CodexWorkerRunner } from "@yfcode/adapter-codex";
 import { renderPlanCard, renderResultCard } from "./cards.js";
 import { buildDriverSystemPrompt } from "./prompts.js";
 import { buildWorkerFailureEvidence, verifyAttempt } from "./verifier.js";
@@ -102,6 +103,8 @@ export interface RunConvoyOptions {
   redactor: Redactor;
   callbacks: ConvoyCallbacks;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
+  /** Override the codex executable (tests use a fake script); defaults to `codex`. */
+  codexCommand?: string;
   /** Extra worker runners, e.g. codex added in M4. Native is always available. */
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
 }
@@ -284,6 +287,7 @@ class ConvoySession {
     this.#options = options;
     this.#ledger = ledger;
     this.#artifacts = artifacts;
+    const workerObserver = options.observerFor?.("worker");
     const nativeRunner = new NativeWorkerRunner({
       gateway: options.gatewayFor("worker", options.workerModel),
       model: options.workerModel,
@@ -292,9 +296,17 @@ class ConvoySession {
       redactor: options.redactor,
       sessionsDir: options.paths.sessionsDir,
       ...(options.approver ? { approver: options.approver } : {}),
-      ...(options.observerFor?.("worker") ? { observer: options.observerFor("worker") } : {}),
+      ...(workerObserver ? { observer: workerObserver } : {}),
     });
-    this.#runners = { native: nativeRunner, ...options.extraWorkerRunners };
+    const codexRunner = new CodexWorkerRunner({
+      artifacts,
+      redactor: options.redactor,
+      sessionsDir: options.paths.sessionsDir,
+      timeoutMs: options.config.limits.codexTimeoutSec * 1000,
+      ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      ...(workerObserver ? { observer: workerObserver } : {}),
+    });
+    this.#runners = { native: nativeRunner, codex: codexRunner, ...options.extraWorkerRunners };
   }
 
   async run(): Promise<ConvoyResult> {
@@ -774,6 +786,7 @@ class ConvoySession {
         changedFiles: [],
         message: `Worker 未正常完成（${outcome.status}）：${outcome.error ?? outcome.summary}`,
         ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
+        ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
       });
     } else {
       let collected: CollectSubmissionResult | undefined;
@@ -782,6 +795,7 @@ class ConvoySession {
           contractId: contract.id,
           attemptId,
           workerKind: contract.worker.kind,
+          ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
           baseCommit: this.#baseCommit,
           branch: worktree.branch,
           worktreePath: worktree.worktreePath,
@@ -802,6 +816,7 @@ class ConvoySession {
           changedFiles: [],
           message: `收集 Worker 提交失败：${errorMessage(error)}`,
           ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
+          ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
         });
       }
       if (collected) {
@@ -860,6 +875,7 @@ class ConvoySession {
             changedFiles: envelope.changedFiles,
             message: `验证器内部错误：${errorMessage(error)}`,
             ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
+            ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
           });
         }
       }

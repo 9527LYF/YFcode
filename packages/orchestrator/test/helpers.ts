@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { chmodSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { PlanDraft, TaskContract } from "@yfcode/contracts";
 import {
   defaultConfig,
@@ -197,6 +199,8 @@ export interface RunHarnessOptions {
   approver?: Approver;
   workerOverride?: "native" | "codex";
   extraWorkerRunners?: Partial<Record<"native" | "codex", WorkerRunner>>;
+  codexCommand?: string;
+  codexTimeoutSec?: number;
   goal?: string;
 }
 
@@ -229,7 +233,10 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     repoRoot: fixture.repo,
     goal: options.goal ?? "修复 add 函数，让测试通过",
     paths: fixture.paths,
-    config: fixture.config,
+    config:
+      options.codexTimeoutSec !== undefined
+        ? { ...fixture.config, limits: { ...fixture.config.limits, codexTimeoutSec: options.codexTimeoutSec } }
+        : fixture.config,
     projectConfig: fixture.projectConfig,
     driverModel: "fake-driver",
     workerModel: "fake-worker",
@@ -238,6 +245,7 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     ...(options.approver ? { approver: options.approver } : {}),
     redactor: fixture.redactor,
     callbacks,
+    ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
     ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
   };
   const result = await runConvoy(runOptions);
@@ -248,3 +256,19 @@ export const fakeWorkerRunner = (outcome: WorkerOutcome): WorkerRunner => ({
   kind: "codex",
   run: async () => outcome,
 });
+
+const fakeCodexScript = fileURLToPath(new URL("../../../fixtures/codex/fake-codex.mjs", import.meta.url));
+
+/** Writes a fake `codex` wrapper (.cmd on Windows, executable shell script on POSIX) into `dir`. */
+export function createFakeCodexCommand(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") {
+    const wrapper = path.join(dir, "fake-codex.cmd");
+    writeFileSync(wrapper, `@echo off\r\nnode "${fakeCodexScript}" %*\r\n`, "utf8");
+    return wrapper;
+  }
+  const wrapper = path.join(dir, "fake-codex");
+  writeFileSync(wrapper, `#!/bin/sh\nexec node "${fakeCodexScript}" "$@"\n`, "utf8");
+  chmodSync(wrapper, 0o755);
+  return wrapper;
+}

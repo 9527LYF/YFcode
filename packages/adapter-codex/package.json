@@ -9,6 +9,9 @@
   },
   "dependencies": {
     "@yfcode/contracts": "workspace:*",
-    "@yfcode/core": "workspace:*"
+    "@yfcode/core": "workspace:*",
+    "@yfcode/engine": "workspace:*",
+    "@yfcode/workspace": "workspace:*",
+    "cross-spawn": "^8.0.0"
   }
 }

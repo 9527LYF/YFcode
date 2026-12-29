@@ -104,3 +104,22 @@ $ pnpm yf init --yes
 
 - 原因：`[s]` 的语义是按"命令类"写入本会话白名单；带 `;`/`&&`/`||`/`|`/反引号/`$(` 的复合命令无法安全归类（例如 `pnpm test; rm -rf …` 会借 `pnpm test` 的类放行任意后续命令），因此 `ToolPolicy` 故意不生成缓存键。旧实现对此直接拒绝，体验生硬。
 - 修正：抽出共享 `apps/cli/src/approval.ts`（Solo 与 Convoy 共用）。对非危险、无可缓存键的命令输入 `[s]` 时，本次按"允许一次"执行并明确提示"本次仅允许执行这一次，不会加入本会话白名单"；危险命令输入 `[s]` 仍拒绝并提示改用 `[a]`。安全不变量不变（`policy.test.ts` 中复合命令永不被会话白名单覆盖的断言仍然成立）。
+
+## M4 · Codex Worker（2026-12-29）— 实现与离线验证完成，真实 smoke 见下
+
+**交付**
+
+- `@yfcode/adapter-codex`：
+  - `detectCodex`（`codex --version` 探测，缺失/超时给出可读错误）。
+  - `CodexEventAccumulator`（`codex exec --json` JSONL 增量解析）：`thread.started`、`turn.started`、`item.started/updated/completed`（`agent_message`、`reasoning`、`command_execution`、`file_change`、`mcp_tool_call`、`web_search`、`error` 等）、`turn.completed`（usage 映射 input/cached/output/reasoning 并累计）、`turn.failed`/`error`；未知类型与无法解析的原始行保留在 `rawUnknownLines`，不抛异常；容忍乱序事件与多 turn 累计。
+  - `CodexWorkerRunner`：`codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -`，**prompt 经 stdin 写入**（实测 0.180.0 `exec` 无 `-a`，且 Windows `.cmd` 不接受含换行的参数）；env 剔除密钥与宿主 `CODEX_*`（保留 `CODEX_HOME`）；读取 stdout JSONL 实时归一化并写独立 `SessionLog`（`codex.event`），raw stdout/stderr 各自入 artifact；超时杀进程树；非 0 退出、exit-0 但带 error/turn.failed、CLI 缺失都返回 failed outcome + 可读 error；成功返回 `workerVersion`、`tokens`、`sessionId`、`rawLogRef`。
+- `@yfcode/contracts`：`DeliverableEnvelope.workerVersion?`、`EvidenceBundle.worker?{kind,version?}`（可选字段，向后兼容）。
+- `@yfcode/workspace` / `verifier` / `cards`：提交收集透传 `workerVersion`；EvidenceBundle 记录 worker 来源；ResultCard 显示 `Worker: codex <版本>`。
+- `@yfcode/orchestrator`：默认装配 `native` + `codex` 两个 runner（测试可覆盖或注入 `codexCommand`）；Worker 选择保持 `--worker` > 合同 `workerKind` > 配置默认；失败/超时进入 error evidence 与打回路径。
+- CLI：`--worker codex` 可用；非法 worker 值给出可读错误与退出码 2；`--worker` 帮助文本更新。
+- `fixtures/codex/`：`success-fix-calc.jsonl`、`unknown-and-malformed.jsonl`、`out-of-order.jsonl`、`error-event.jsonl`（按本机 0.180.0 实际事件形状脱敏录制/整理），以及测试用 `fake-codex.mjs`。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：26 个测试文件、173 通过 / 1 跳过（174）。
+- 新增 19 个用例：parser（成功 fixture、分块输入、未知/畸形行逐字保留、乱序、错误事件）、`codexChildEnv`、`detectCodex`、runner（fake CLI 成功/非零/stderr/exit-0 error/超时杀进程/缺失 CLI，断言参数与 stdin prompt、CODEX_* 与密钥剥离、artifact/SessionLog）、orchestrator Codex 集成（成功→verified→合并到集成分支、越界→needs_review、exit3→error、超时→error、缺失 CLI→error）、CLI（`--worker codex` 经真实适配器 + fake CLI 跑通并显示 `Worker: codex 0.180.0-fake`）。

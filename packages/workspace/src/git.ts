@@ -28,6 +28,7 @@ export interface CollectSubmissionInput {
   contractId: string;
   attemptId: string;
   workerKind: ConcreteWorkerKind;
+  workerVersion?: string;
   baseCommit: string;
   branch: string;
   worktreePath: string;
@@ -250,6 +251,7 @@ export class GitWorkspace {
       attemptId: input.attemptId,
       status: "done",
       workerKind: input.workerKind,
+      ...(input.workerVersion !== undefined ? { workerVersion: input.workerVersion } : {}),
       branch: input.branch,
       worktreePath: input.worktreePath,
       baseCommit: input.baseCommit,

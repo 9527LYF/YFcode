@@ -41,6 +41,8 @@ export interface RunCommandOptions {
   gatewayFor?: (role: "driver" | "worker", model: string) => ModelGateway;
   callbacks?: Partial<ConvoyCallbacks>;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
+  /** Test hook: override the codex executable used by the default codex worker runner. */
+  codexCommand?: string;
 }
 
 export interface RunCommandResult {
@@ -175,10 +177,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
   let workerOverride: ConcreteWorkerKind | undefined;
   if (options.worker !== undefined) {
     if (options.worker !== "native" && options.worker !== "codex") {
-      throw new UsageError(`不支持的 --worker 值: ${options.worker}（可用: native；codex 将在 M4 接入）`);
-    }
-    if (options.worker === "codex") {
-      throw new UsageError("Codex Worker 尚未接入（将在 M4 提供）；当前请使用 --worker native。");
+      throw new UsageError(`不支持的 --worker 值: ${options.worker}（可用: native, codex）`);
     }
     workerOverride = options.worker;
   }
@@ -228,6 +227,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
       redactor,
       callbacks,
       observerFor,
+      ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
     });
     write("\n");
     if (result.status === "completed") {

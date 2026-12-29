@@ -1,0 +1,6 @@
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"早到的消息"}}
+{"type":"turn.completed","usage":{"input_tokens":11,"cached_input_tokens":1,"cache_write_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":0}}
+{"type":"thread.started","thread_id":"thread_fixture_late"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"最终消息"}}
+{"type":"turn.completed","usage":{"input_tokens":22,"cached_input_tokens":2,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":1}}

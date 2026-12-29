@@ -1,0 +1,11 @@
+{"type":"thread.started","thread_id":"thread_fixture_0001"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"测试断言 add(2,3)===5，先读源码定位问题。"}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"Get-Content -LiteralPath src/calc.js","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"Get-Content -LiteralPath src/calc.js","aggregated_output":"exports.add = (a, b) => a - b;\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"file_change","changes":[{"path":"src/calc.js","kind":"update"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"src/calc.js","kind":"update"}],"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"node tests/calc.test.js","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"node tests/calc.test.js","aggregated_output":"calc tests passed\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"已把 add 改为返回 a + b，node tests/calc.test.js 通过。"}}
+{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":45,"reasoning_output_tokens":10}}

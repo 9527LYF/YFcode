@@ -149,6 +149,10 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
     branch: envelope.branch,
     diffRef,
     changedFiles: envelope.changedFiles,
+    worker: {
+      kind: envelope.workerKind,
+      ...(envelope.workerVersion !== undefined ? { version: envelope.workerVersion } : {}),
+    },
     verification: {
       workspace: "attempt-worktree@headCommit",
       commands,
@@ -176,6 +180,7 @@ export function buildWorkerFailureEvidence(input: {
   changedFiles: DeliverableEnvelope["changedFiles"];
   message: string;
   tokens?: DeliverableEnvelope["tokens"];
+  workerVersion?: string;
   now?: string;
 }): EvidenceBundle {
   const at = input.now ?? new Date().toISOString();
@@ -191,6 +196,10 @@ export function buildWorkerFailureEvidence(input: {
     branch: input.branch,
     diffRef: input.diffRef,
     changedFiles: input.changedFiles,
+    worker: {
+      kind: input.contract.worker.kind,
+      ...(input.workerVersion !== undefined ? { version: input.workerVersion } : {}),
+    },
     verification: {
       workspace: "attempt-worktree@headCommit",
       commands: [],

@@ -27,6 +27,7 @@ export interface WorkerOutcome {
   summary: string;
   sessionId?: string;
   rawLogRef?: string;
+  workerVersion?: string;
   tokens?: { input?: number; output?: number };
   durationMs: number;
   error?: string;

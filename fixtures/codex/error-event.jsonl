@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"thread_fixture_error"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"sandbox unavailable"}}
+{"type":"turn.failed","error":{"message":"turn failed due to sandbox"}}

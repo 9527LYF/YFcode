@@ -56,7 +56,7 @@ export function renderResultCard(input: ResultCardInput): string {
   const deletions = files.reduce((sum, file) => sum + file.deletions, 0);
   const lines: string[] = [
     rule(`Result · ${contract.taskId} · ${input.attemptId} · ${evidence.verdict.toUpperCase()}`),
-    ` Worker: ${contract.worker.kind} · 分支 ${evidence.branch}`,
+    ` Worker: ${evidence.worker?.kind ?? contract.worker.kind}${evidence.worker?.version ? ` ${evidence.worker.version}` : ""} · 分支 ${evidence.branch}`,
     ` 改动: ${files.length} files, +${additions} −${deletions}`,
   ];
   for (const file of files.slice(0, 10)) {
