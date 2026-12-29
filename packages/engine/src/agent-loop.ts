@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { formatValidationIssues, UsageError } from "@yfcode/core";
 import { ModelError } from "./errors.js";
+import { createSessionAffinity } from "./session-affinity.js";
 import type {
   AgentLoopOptions,
   AgentObserver,
@@ -54,6 +55,7 @@ export class AgentLoop {
   readonly #maxSteps: number;
   readonly #maxToolContentChars: number;
   readonly #maxOutputTokens?: number;
+  readonly #sessionAffinity: string;
 
   readonly #messages: ModelMessage[];
   readonly #steerQueue: string[] = [];
@@ -87,6 +89,7 @@ export class AgentLoop {
     this.#maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     this.#maxToolContentChars = options.maxToolContentChars ?? DEFAULT_MAX_TOOL_CONTENT_CHARS;
     this.#maxOutputTokens = options.maxOutputTokens;
+    this.#sessionAffinity = options.sessionAffinity ?? createSessionAffinity();
     this.#messages = [{ role: "system", content: this.#systemPrompt }];
   }
 
@@ -104,6 +107,11 @@ export class AgentLoop {
 
   get running(): boolean {
     return this.#running;
+  }
+
+  /** Stable conversation affinity sent to the provider for session routing / prompt cache. */
+  get sessionAffinity(): string {
+    return this.#sessionAffinity;
   }
 
   /** Queue a message to be injected before the next model request of the active turn. */
@@ -176,6 +184,7 @@ export class AgentLoop {
             messages: [...this.#messages],
             tools: this.#toolSchemas,
             signal: controller.signal,
+            sessionAffinity: this.#sessionAffinity,
             ...(this.#maxOutputTokens !== undefined ? { maxOutputTokens: this.#maxOutputTokens } : {}),
           });
           for await (const event of stream) {

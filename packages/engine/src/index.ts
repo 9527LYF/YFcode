@@ -4,6 +4,7 @@ export * from "./gateway.js";
 export * from "./path-utils.js";
 export * from "./policy.js";
 export * from "./prompts.js";
+export * from "./session-affinity.js";
 export * from "./shell.js";
 export * from "./tools.js";
 export * from "./types.js";

@@ -43,6 +43,8 @@ export interface ChatRequest {
   tools: readonly ModelToolSchema[];
   signal?: AbortSignal;
   maxOutputTokens?: number;
+  /** Stable id sent as `x-opencode-session` so OpenCode Go can route and cache the conversation. */
+  sessionAffinity?: string;
 }
 
 export interface ModelGateway {
@@ -149,4 +151,6 @@ export interface AgentLoopOptions {
   /** Longest tool result content kept for the model before it is truncated + stored as artifact. */
   maxToolContentChars?: number;
   maxOutputTokens?: number;
+  /** Stable conversation id for provider session routing; generated automatically when omitted. */
+  sessionAffinity?: string;
 }

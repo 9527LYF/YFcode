@@ -2,6 +2,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { streamText, stepCountIs, type ModelMessage as SdkModelMessage } from "ai";
 import type { z } from "zod";
 import { ModelError } from "./errors.js";
+import { createSessionAffinity } from "./session-affinity.js";
 import type { ChatRequest, ModelGateway, ModelMessage, ModelStreamEvent, ModelToolSchema } from "./types.js";
 
 export interface OpenAiCompatibleGatewayOptions {
@@ -188,18 +189,17 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
  */
 export class OpenAiCompatibleGateway implements ModelGateway {
   readonly provider: string;
-  readonly #provider: ReturnType<typeof createOpenAICompatible>;
+  readonly #baseUrl: string;
+  readonly #apiKey: string;
   readonly #maxRetries: number;
   readonly #retryBaseDelayMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #fallbackAffinity = createSessionAffinity();
 
   constructor(options: OpenAiCompatibleGatewayOptions) {
     this.provider = options.providerName ?? "openai-compatible";
-    this.#provider = createOpenAICompatible({
-      name: this.provider,
-      baseURL: options.baseUrl,
-      apiKey: options.apiKey,
-    });
+    this.#baseUrl = options.baseUrl;
+    this.#apiKey = options.apiKey;
     this.#maxRetries = Math.max(0, options.maxRetries ?? 2);
     this.#retryBaseDelayMs = Math.max(0, options.retryBaseDelayMs ?? 300);
     this.#sleep = options.sleep ?? defaultSleep;
@@ -215,8 +215,23 @@ export class OpenAiCompatibleGateway implements ModelGateway {
       try {
         const tools = toSdkTools(request.tools);
         const prompt = toSdkMessages(request.messages);
+        const affinity = request.sessionAffinity ?? this.#fallbackAffinity;
+        // OpenCode Go requires session attribution even for single calls; these headers mirror what
+        // opencode itself sends (packages/core/src/session/model-request.ts) and are ignored by other
+        // OpenAI-compatible providers.
+        const provider = createOpenAICompatible({
+          name: this.provider,
+          baseURL: this.#baseUrl,
+          apiKey: this.#apiKey,
+          headers: {
+            "x-opencode-session": affinity,
+            "x-opencode-session-id": affinity,
+            "x-session-affinity": affinity,
+            "X-Session-Id": affinity,
+          },
+        });
         const result = streamText({
-          model: this.#provider.chatModel(request.model),
+          model: provider.chatModel(request.model),
           ...(prompt.instructions !== undefined ? { instructions: prompt.instructions } : {}),
           messages: prompt.messages,
           ...(request.tools.length > 0 ? { tools } : {}),

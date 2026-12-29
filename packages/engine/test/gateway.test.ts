@@ -144,6 +144,9 @@ describe("OpenAiCompatibleGateway", () => {
     const request = server.requests[0]!;
     expect(request.url).toBe("/v1/chat/completions");
     expect(request.headers.authorization).toBe("Bearer sk-test-secret");
+    expect(request.headers["x-opencode-session"]).toMatch(/^ses_[0-9A-Za-z]{26}$/);
+    expect(request.headers["x-opencode-session-id"]).toBe(request.headers["x-opencode-session"]);
+    expect(request.headers["x-session-affinity"]).toBe(request.headers["x-opencode-session"]);
     expect(request.body.model).toBe("deepseek-v4.1-flash");
     expect(request.body.stream).toBe(true);
     const messages = request.body.messages as Array<{ role: string; content: unknown }>;
@@ -300,5 +303,18 @@ describe("OpenAiCompatibleGateway", () => {
       expect((error as ModelError).kind).toBe("aborted");
     }
     expect(server.requests).toHaveLength(0);
+  });
+
+  it("uses the caller-provided session affinity so a conversation keeps one routing id", async () => {
+    const server = await startServer(({ res }) => {
+      sendSse(res, [chunk({ role: "assistant", content: "ok" }), chunk({}, "stop")]);
+    });
+    const gateway = createOpenAiCompatibleGateway({ baseUrl: server.baseUrl, apiKey: "sk-test-secret" });
+    const affinity = "ses_AbCdEfGhIjKlMnOpQrStUvWxYz";
+    await collect(gateway, baseRequest({ sessionAffinity: affinity }));
+    await collect(gateway, baseRequest({ sessionAffinity: affinity }));
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests[0]!.headers["x-opencode-session"]).toBe(affinity);
+    expect(server.requests[1]!.headers["x-opencode-session"]).toBe(affinity);
   });
 });

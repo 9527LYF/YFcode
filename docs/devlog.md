@@ -41,7 +41,7 @@ $ pnpm yf init --yes
 - `@yfcode/contracts` 的 schema / digest 工具可直接用于模型结构化输出校验与会话摘要。
 - `@yfcode/core` 的 `Redactor` 应注册 `resolveApiKey()` 得到的 key，并注入 `SessionLog`、`ArtifactStore`、`Ledger` 事件写入路径。
 
-## M2 · 引擎与 Solo（2026-12-29）— 代码与离线验证完成，真实模型 smoke 待 key
+## M2 · 引擎与 Solo（2026-12-29）— 完成（含真实模型 smoke）
 
 **交付**
 
@@ -56,12 +56,18 @@ $ pnpm yf init --yes
 **验证**
 
 - `pnpm typecheck` 通过。
-- `pnpm test`：15 个测试文件、111 通过 / 1 跳过（POSIX-only 进程树用例在 Windows 跳过；Windows 版进程树超时用例通过）。M2 新增 47 个用例（46 通过 + 1 跳过）：policy（命令分类/路径逃逸/junction/会话允许/危险命令）、shell（scrub env/正常执行/超时杀进程树/abort）、tools（六个工具全部行为）、gateway（本地假 OpenAI SSE 服务：文本流+usage、tool-call 分片+工具结果回传、429 重试、401 auth、503 重试耗尽、预取消）、AgentLoop（文本、工具调用、未知工具/非法参数、fail-closed、deny/allow_session、maxSteps、followUp、steer、取消、错误、截断+artifact）、Solo（就地修改+diff+会话日志、审批/会话记忆、拒绝、非交互拒绝、缺 key、REPL `/new`、非 git 目录、CLI 退出码）。
+- `pnpm test`：16 个测试文件、113 通过 / 1 跳过（POSIX-only 进程树用例在 Windows 跳过；Windows 版进程树超时用例通过）。M2 新增 49 个用例（48 通过 + 1 跳过）：policy（命令分类/路径逃逸/junction/会话允许/危险命令）、shell（scrub env/正常执行/超时杀进程树/abort）、tools（六个工具全部行为）、gateway（本地假 OpenAI SSE 服务：文本流+usage、tool-call 分片+工具结果回传、429 重试、401 auth、503 重试耗尽、预取消、`x-opencode-session` 头透传）、session-affinity、AgentLoop（文本、工具调用、未知工具/非法参数、fail-closed、deny/allow_session、maxSteps、followUp、steer、取消、错误、截断+artifact）、Solo（就地修改+diff+会话日志、审批/会话记忆、拒绝、非交互拒绝、缺 key、REPL `/new`、非 git 目录、CLI 退出码）。
 - 手工：`pnpm yf solo --help` 正常；无 key 执行 `pnpm yf solo "打个招呼"` 输出可读错误并以退出码 2 结束。
 
-**未完成 / 待用户**
+**真实模型 smoke（2026-12-29，用户已在 `~/.yf/config.yaml` 填好 key）**
 
-- T2.7 真实模型 smoke 未跑：本机 `~/.yf/config.yaml` 不存在且环境变量 `OPENCODE_API_KEY` 未设置。需要用户按约定填好 key 后执行 `pnpm yf solo "<小任务>"` 验证 OpenCode Go 端点、模型工具调用质量（R1/R2）并回填本节。
+- 首次真实请求失败：OpenCode Go 返回 `HTTP 400 MissingSessionID: Request is missing x-opencode-session and cannot be routed efficiently`。核对本地 opencode 源码（`packages/core/src/session/model-request.ts`、`packages/core/src/generate.ts:207`）确认：Go 网关按会话亲和 id 路由，opencode 自己会在请求上附加 `x-opencode-session`（值形如 `ses_<12 hex><14 base62>`）、`x-opencode-session-id`、`x-session-affinity`、`X-Session-Id`。**R1 结论：不需要额外组织头，但必须有会话亲和头。**
+- 修复：`packages/engine/src/session-affinity.ts` 按 opencode 的 `SessionID.create()` 格式生成会话 id；`AgentLoop` 每个会话固定一个 `sessionAffinity`（同一对话跨多步请求复用，利于缓存路由），`ChatRequest.sessionAffinity` 透传给网关；`OpenAiCompatibleGateway` 每次请求用当前 affinity 构造 provider 并附加上述四个头。离线测试断言了本地假服务收到的头。
+- smoke 1（只读，`D:\YFcode`）：`yf solo "只读查看 .yf/project.yaml 和 package.json，告诉我…不要修改任何文件，不要运行 shell 命令。"` → 2 步（read_file×2），`completed`，准确列出自定义命令与 package scripts，tokens in=3546 out=554，未改文件。
+- smoke 2（写，临时 git 仓库）：`yf solo "创建 note.txt，内容为 hello from yf solo，然后用 read_file 读回来确认…"` → 3 步（write_file、read_file、总结），`completed`，文件内容正确（18 字节），tokens in=4746 out=298。
+- smoke 3（审批 fail-closed，临时仓库，非交互 PTY）：让模型运行 `node --version` → 输出 `[需要审批] node --version → 非交互环境无法确认，已拒绝` 与 `⊘ bash: 用户拒绝执行`，模型如实汇报被拒，2 步 tokens in=3049 out=81。交互式 `[a]/[s]/[d]` 的真实终端确认仍依赖用户在普通 PowerShell 窗口手动体验（单元测试覆盖 allow_once/allow_session/deny 三条分支）。
+- 安全检查：用脚本比对 `~/.yf/config.yaml` 的 key 与 `~/.yf/sessions/*.jsonl`，确认会话日志中不含密钥。
+- 观察：真实工具调用质量良好（DeepSeek V4.1 Flash 会按提示只读、先写后读验证、遵守禁止 shell 的约束）；当前 CLI 卡片未展示本轮 tokens（已记入会话 JSONL 的 `turn.completed.usage`，可在后续 ResultCard/计程表里显示）。
 
 **决定与偏差**
 

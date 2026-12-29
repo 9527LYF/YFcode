@@ -642,7 +642,7 @@ verification:
 
 | # | 风险/未知 | 验证方式 | 不成立时的退路 |
 |---|---|---|---|
-| R1 | OpenCode Go 的 `OPENCODE_API_KEY` 直连 `/inference/go/openai/v1` 是否需要额外组织头（Console 的 usage 接口用 `x-opencode-org-id`）；额度是否够跑 Driver+Worker | D1–D2 的第一个真实请求 smoke | 补齐所需 header / 改从 OpenCode 导出的 key；配置切换 baseUrl 到其它 OpenAI 兼容端点 |
+| R1 | OpenCode Go 的 `OPENCODE_API_KEY` 直连 `/inference/go/openai/v1` 是否需要额外组织头；额度是否够跑 Driver+Worker | **已实测（M2）**：不需要组织头，但必须带会话亲和头 `x-opencode-session`（同一对话复用，另附 `x-opencode-session-id`/`x-session-affinity`/`X-Session-Id`）；已在网关实现并 smoke 通过；额度仍按 rolling/weekly/monthly 观察 | 不需要补齐组织头；若额度不足按错误分类 `quota` 提示并换模型/端点 |
 | R2 | `deepseek-v4.1-flash` 在 Driver 编排工具循环里是否稳定（漏调工具、参数不合 schema、空转） | 骨架 D4 起的真实 run | 换同套餐另一个模型（配置一行）；收紧提示词与 schema；必要 `maxSteps` 兜底 |
 | R3 | Codex 在原生 Windows 的 `workspace-write` 沙箱与 `codex exec --json` 行为（是否需 `--skip-git-repo-check`、网络/权限失败形态） | D6–D8 真实 smoke + 录 fixture | 降低到 `read-only` 只跑只读任务不行则保留 native Worker 为主，Codex 标实验性；或 Windows 上用 WSL 跑 Codex |
 | R4 | worktree + pnpm/node_modules 在 Windows 上的可用性、验证命令耗时 | D3 workspace 集成测试 | 直接复用主仓库 `node_modules` 的 junction/硬链接或配置 setup 命令 |

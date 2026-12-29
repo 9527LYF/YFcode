@@ -126,6 +126,8 @@ describe("AgentLoop", () => {
     expect(started).toEqual(["read_file"]);
     expect(finished).toEqual([{ name: "read_file", isError: false }]);
     expect(gateway.requests).toHaveLength(2);
+    expect(gateway.requests[0]?.sessionAffinity).toMatch(/^ses_[0-9A-Za-z]{26}$/);
+    expect(gateway.requests[1]?.sessionAffinity).toBe(gateway.requests[0]?.sessionAffinity);
     expect(gateway.requests[1]?.messages.map((message) => message.role)).toEqual(["system", "user", "assistant", "tool"]);
 
     const toolMessage = loop.messages[3];

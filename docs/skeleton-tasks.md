@@ -54,7 +54,7 @@
 - [x] **T2.4 Worker 工具**：`read_file`、`write_file`、`edit_file`（唯一匹配/`replaceAll`）、`glob`、`grep`、`bash`（Windows PowerShell / 其它 bash；cwd；超时杀进程树；输出截断 + artifact 存全量）。
 - [x] **T2.5 worker 座位 + Solo**：worker 系统提示（含 `AGENTS.md` 截断读取）；`yf solo "<goal>"` 一轮执行 + `yf solo` REPL（`/exit`、`/new`）；审批终端交互（`[a]/[s]/[d]`）；结束打印 diff 统计（`git diff --stat` + 未跟踪文件提示）；会话 JSONL 落盘。Solo 不写 EvidenceBundle。
 - [x] **T2.6 测试**：Fake 模型脚本驱动 AgentLoop（工具调用、截断、取消、steer）；Policy 表单测/属性测试（路径逃逸、黑名单、`[s]` 作用域、EOF 拒绝）；PowerShell 执行器超时杀进程树（子进程孙进程）；Solo 在临时 git 仓库的集成测试（批准 → 写文件 → diff）。
-- [ ] **T2.7 真实 smoke（手动）**：`OPENCODE_API_KEY` 已配置，`yf solo "读一下 README 并给 CLI 包加一行注释"` 级别的小任务在 `D:\YFcode` 跑通；记录耗时/token/失败模式到 `docs/devlog.md`。验证 Go key 直连是否需额外 header（R1）。
+- [x] **T2.7 真实 smoke（手动）**：`OPENCODE_API_KEY` 已配置，`yf solo "读一下 README 并给 CLI 包加一行注释"` 级别的小任务在 `D:\YFcode` 跑通；记录耗时/token/失败模式到 `docs/devlog.md`。验证 Go key 直连是否需额外 header（R1）。
 
 **里程碑演示**：现场 `yf solo` 让原生 agent 改一个真实小文件：能看到工具调用与审批提示、拒绝一次危险/越界操作、结束给出 diff；`pnpm test` 全绿（离线）。
 
