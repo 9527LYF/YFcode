@@ -62,6 +62,8 @@
 
 ## M3 · Convoy（原生 Worker）与证据闭环（D6–D8）
 
+> 状态：**已完成（2026-12-29）**。T3.1–T3.8 全部完成并通过测试；真实 smoke 包括临时演示仓库与 D:\YFcode 自举（产出项目根 README.md 并 verified 合并），详见 `docs/devlog.md` 的 M3 条目。
+
 目标：驾驶员只读规划 → 合同 → 派单 → worktree 执行 → L0 验证 → 证据卡 → 合并/打回，全链路先由 Fake 模型与原生 Worker 跑通。
 
 - [ ] **T3.1 workspace**：`createWorktree(baseCommit)`（`~/.yf/worktrees/<repoHash>/<runShort>/<task>/<attempt>`、分支 `yf/<run>/<task>/<attempt>`）；受控 git 调用封装（隔离 config、禁 hooks）；`collectSubmission()`（§9.3 规则：空改动 rejected、未提交自动 commit、changedFiles 统计）；`diffPatch()` 存 artifact；`mergeToIntegration()`（`yf/integration/<runShort>`，`--no-ff`）；`interrupted` 崩溃标记。

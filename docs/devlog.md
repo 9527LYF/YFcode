@@ -93,3 +93,9 @@ $ pnpm yf init --yes
 **已知边界**
 
 - 新 worktree 没有 `node_modules`；D:\YFcode 自举 smoke 依赖 `.yf/project.yaml` 的可选 `setup`（未做 setup 缓存）。自举 smoke 结果见后续补充。
+
+**D:\YFcode 自举 smoke（2026-12-29，完成）**
+
+- 在干净的 `48e9001` 上以交互式终端执行 `node --import tsx apps/cli/src/index.ts run --worker native "编写项目根目录 README.md：…只创建 README.md，不要修改其他文件。"`。
+- 流程实测：真实 Driver（deepseek-v4.1-flash）只读调研仓库结构与 CLI 源码 → `plan_submit` 生成 PlanCard（范围 `README.md`，禁止 `.yf/**`、`pnpm-lock.yaml`，验证 `test` + `typecheck`）→ 用户 `y` 确认冻结 → `task_dispatch`：worktree 先执行 `setup`（`pnpm install --frozen-lockfile --prefer-offline`，成功，事件 `worker.event.kind=workspace_setup`）→ 原生 Worker 调研后 `write_file`/`edit_file` 创建 README.md，交互式审批逐条批准了 `git status`、`pnpm typecheck`、`pnpm test`、`git status; git diff --stat`（`[a]`）→ Worker 自测通过并总结 → 验证器在干净提交上独立运行 `pnpm test`（22 文件，151 passed / 1 skipped，29.4s）与 `pnpm typecheck`（2.1s）均 exit 0，范围检查通过 → `verified`，tokens in=226581 / out=4599 → ResultCard 用户输入 `m` 合并到 `yf/integration/3933`。
+- 结果：`yf runs` 与 `yf runs show run_393384155d67` 完整展示 FlightState、合同、Attempt、证据与 25 条事件；随后将 `yf/integration/3933` 快进合并到 `main`（得到 `README.md`，提交 `1591b86`）。主工作区在合并前全程保持干净。真实运行也验证了 Worker 的 bash 交互审批在 `yf run` 中可用（修复后）。
