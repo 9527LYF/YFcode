@@ -1,0 +1,14 @@
+{
+  "name": "@yfcode/cli",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@yfcode/contracts": "workspace:*",
+    "@yfcode/core": "workspace:*",
+    "@yfcode/orchestrator": "workspace:*",
+    "commander": "^15.1.0",
+    "yaml": "^2.9.1"
+  }
+}

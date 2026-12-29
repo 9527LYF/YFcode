@@ -1,0 +1,21 @@
+# 由 yf init 生成（字段说明见 docs/v4-plan.md §16）
+# 可提交到仓库；verification.commands 只能引用 commands 中已定义的命令名。
+version: 1
+name: yfcode
+commands:
+  test:
+    argv:
+      - pnpm
+      - test
+    timeoutSec: 300
+  typecheck:
+    argv:
+      - pnpm
+      - typecheck
+    timeoutSec: 300
+verification:
+  commands:
+    - test
+protectedPaths:
+  - .yf/**
+  - pnpm-lock.yaml
