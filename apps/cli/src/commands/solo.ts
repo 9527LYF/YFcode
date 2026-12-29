@@ -27,6 +27,7 @@ import {
   type ModelGateway,
   type TurnResult,
 } from "@yfcode/engine";
+import { createInteractiveApprover } from "../approval.js";
 import { TerminalPrompter, type LinePrompter } from "../terminal.js";
 
 export interface SoloOptions {
@@ -79,23 +80,6 @@ export function workingTreeSummary(cwd: string): string | null {
   if (untracked.length > 0) sections.push(`未跟踪文件：\n${untracked.join("\n")}`);
   if (sections.length === 0) sections.push(status);
   return sections.join("\n\n");
-}
-
-function createInteractiveApprover(prompter: LinePrompter, write: (text: string) => void): Approver {
-  return async (request: ApprovalRequest): Promise<ApprovalResponse> => {
-    const subject = request.command ?? request.toolName;
-    write(`\n⚠ 需要审批${request.danger ? "（危险命令）" : ""}：${subject}\n  原因：${request.reason}\n`);
-    const answer = (await prompter.question("允许执行？[a]允许一次  [s]本会话始终允许同类  [d]拒绝（默认）> "))
-      ?.trim()
-      .toLowerCase();
-    if (answer === "a" || answer === "allow" || answer === "y") return "allow_once";
-    if (answer === "s" || answer === "session") {
-      if (request.cacheKey && !request.danger) return "allow_session";
-      write("  该命令不支持“本会话始终允许”，按拒绝处理。\n");
-      return "deny";
-    }
-    return "deny";
-  };
 }
 
 function createDenyApprover(write: (text: string) => void): Approver {

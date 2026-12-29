@@ -15,8 +15,6 @@ import {
 import {
   createOpenAiCompatibleGateway,
   type AgentObserver,
-  type ApprovalRequest,
-  type ApprovalResponse,
   type Approver,
   type ModelGateway,
 } from "@yfcode/engine";
@@ -25,6 +23,7 @@ import {
   type ConvoyCallbacks,
   type ResultDecision,
 } from "@yfcode/orchestrator";
+import { createInteractiveApprover } from "../approval.js";
 import { TerminalPrompter, type LinePrompter } from "../terminal.js";
 
 export interface RunCommandOptions {
@@ -156,26 +155,6 @@ function defaultAskUser(prompter: LinePrompter | undefined, write: (chunk: strin
     if (!prompter) return "（非交互环境无用户回答）";
     const answer = await prompter.question("回答 > ");
     return answer?.trim() || "（用户未回答）";
-  };
-}
-
-function createInteractiveApprover(prompter: LinePrompter | undefined, write: (chunk: string) => void): Approver {
-  return async (request: ApprovalRequest): Promise<ApprovalResponse> => {
-    if (!prompter) {
-      write(`\n[需要审批] ${request.command ?? request.toolName} → 非交互环境无法确认，已拒绝\n`);
-      return "deny";
-    }
-    write(`\n⚠ 需要审批${request.danger ? "（危险命令）" : ""}：${request.command ?? request.toolName}\n  原因：${request.reason}\n`);
-    const answer = (await prompter.question("允许执行？[a]允许一次  [s]本会话始终允许同类  [d]拒绝（默认）> "))
-      ?.trim()
-      .toLowerCase();
-    if (answer === "a" || answer === "allow" || answer === "y") return "allow_once";
-    if (answer === "s" || answer === "session") {
-      if (request.cacheKey && !request.danger) return "allow_session";
-      write("  该命令不支持“本会话始终允许”，按拒绝处理。\n");
-      return "deny";
-    }
-    return "deny";
   };
 }
 
