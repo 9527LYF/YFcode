@@ -56,7 +56,7 @@ export interface ModelGateway {
 // Tools and policy types
 // ---------------------------------------------------------------------------
 
-export type ToolRisk = "read" | "write" | "exec";
+export type ToolRisk = "read" | "write" | "exec" | "orchestrate";
 
 export interface ToolContext {
   workingDir: string;

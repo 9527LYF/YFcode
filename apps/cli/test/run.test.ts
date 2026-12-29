@@ -1,0 +1,259 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { RuntimeError } from "@yfcode/core";
+import { runConvoyCommand } from "../src/commands/run.js";
+import { runRunsList, runRunsShow } from "../src/commands/runs.js";
+import type { LinePrompter } from "../src/terminal.js";
+import {
+  ScriptedGateway,
+  dispatchCall,
+  fixCalcToolCall,
+  makeConvoyRepo,
+  planDraft,
+  planSubmitCall,
+  textEvents,
+  toolCallEvents,
+  type ConvoyRepoFixture,
+} from "../../../packages/orchestrator/test/helpers.js";
+
+const cliPath = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+
+const fixtures: ConvoyRepoFixture[] = [];
+function repo(): ConvoyRepoFixture {
+  const fixture = makeConvoyRepo();
+  fixtures.push(fixture);
+  return fixture;
+}
+afterEach(() => {
+  for (const fixture of fixtures.splice(0)) fixture.cleanup();
+});
+
+class ScriptedPrompter implements LinePrompter {
+  readonly prompts: string[] = [];
+  readonly #lines: string[];
+  constructor(lines: string[]) {
+    this.#lines = [...lines];
+  }
+  async question(prompt: string): Promise<string | null> {
+    this.prompts.push(prompt);
+    return this.#lines.shift() ?? null;
+  }
+  close(): void {}
+}
+
+function collector(): { text: string; write: (chunk: string) => void; errors: string[]; printError: (line: string) => void } {
+  let text = "";
+  const errors: string[] = [];
+  return {
+    get text() {
+      return text;
+    },
+    write: (chunk: string) => {
+      text += chunk;
+    },
+    errors,
+    printError: (line: string) => {
+      errors.push(line);
+    },
+  };
+}
+
+function envFor(fixture: ConvoyRepoFixture): NodeJS.ProcessEnv {
+  return { YF_HOME: fixture.paths.home, OPENCODE_API_KEY: "sk-canary-secret-123" };
+}
+
+describe("yf run / yf runs (CLI layer)", () => {
+  it("drives a full convoy interactively: PlanCard confirm, ResultCard merge, completion summary, runs list/show", async () => {
+    const fixture = repo();
+    const driver = new ScriptedGateway([planSubmitCall(planDraft()), dispatchCall(), textEvents("已修复 add，测试通过并已合并。")]);
+    const worker = new ScriptedGateway([fixCalcToolCall(), textEvents("已修复 add。")]);
+    const prompter = new ScriptedPrompter(["y", "m"]);
+    const out = collector();
+
+    const result = await runConvoyCommand({
+      cwd: fixture.repo,
+      goal: "修复 add 函数，让测试通过",
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      prompter,
+      gatewayFor: (role) => (role === "driver" ? driver : worker),
+      write: out.write,
+      printError: out.printError,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.runId).toMatch(/^run_[0-9a-f]{12}$/);
+    expect(out.errors).toEqual([]);
+    expect(out.text).toContain("YFcode Convoy · Driver 模型 deepseek-v4.1-flash");
+    expect(out.text).toContain("Plan · ");
+    expect(out.text).toContain("修复 add 函数");
+    expect(out.text).toContain("Result · T1");
+    expect(out.text).toContain("VERIFIED");
+    expect(out.text).toContain("✓ test");
+    expect(out.text).toContain(`Run ${result.runId} 已完成`);
+    expect(out.text).toContain(`集成分支：yf/integration/${result.runId!.slice(4, 8)}`);
+    expect(out.text).toContain(`查看详情：yf runs show ${result.runId}`);
+    // Prompts asked in order: plan confirm, then result action.
+    expect(prompter.prompts).toHaveLength(2);
+    expect(prompter.prompts[0]).toContain("确认并派发");
+    expect(prompter.prompts[1]).toContain("[m]合并");
+    // Simulated output lines include driver/worker activity.
+    expect(out.text).toContain("[Driver] ⚙ plan_submit");
+    expect(out.text).toContain("[Worker] ⚙ edit_file src/calc.js");
+    // User checkout untouched; integration worktree merged.
+    expect(readFileSync(path.join(fixture.repo, "src", "calc.js"), "utf8")).toBe("exports.add = (a, b) => a - b;\n");
+
+    const listOut = collector();
+    expect(runRunsList({ cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: listOut.write })).toBe(0);
+    expect(listOut.text).toContain(result.runId!);
+    expect(listOut.text).toContain("completed");
+    expect(listOut.text).toContain("修复 add 函数");
+
+    const showOut = collector();
+    expect(runRunsShow(result.runId!, { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: showOut.write })).toBe(0);
+    expect(showOut.text).toContain(`Run ${result.runId}`);
+    expect(showOut.text).toContain("evidence_");
+    expect(showOut.text).toContain("verdict=verified");
+    expect(showOut.text).toContain("merge.completed");
+    expect(showOut.text).toContain("事件时间线");
+    expect(() => runRunsShow("run_doesnotexist", { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: () => {} })).toThrow(
+      RuntimeError,
+    );
+  });
+
+  it("requires a second confirmation before merging a needs_review result (override)", async () => {
+    const fixture = repo();
+    const workerStep = [
+      ...fixCalcToolCall("w1"),
+      { type: "tool-call" as const, id: "w2", name: "bash", arguments: { command: "node scripts/write-readme.js" } },
+    ];
+    // Put both tool calls in one assistant step (replace the finish with tool-calls finish).
+    const multi: typeof workerStep = [
+      workerStep[0]!,
+      { type: "tool-call", id: "w2", name: "bash", arguments: { command: "node scripts/write-readme.js" } },
+      { type: "usage", inputTokens: 15, outputTokens: 8 },
+      { type: "finish", reason: "tool-calls" },
+    ];
+    const driver = new ScriptedGateway([
+      planSubmitCall(planDraft()),
+      dispatchCall(),
+      textEvents("测试通过但改动越界，需人工确认。"),
+    ]);
+    const worker = new ScriptedGateway([multi, textEvents("已修复并改了 README。")]);
+    // First answer "m" then decline the override ("n"), then choose merge again and confirm ("y").
+    const prompter = new ScriptedPrompter(["y", "m", "n", "m", "y"]);
+    const out = collector();
+    const result = await runConvoyCommand({
+      cwd: fixture.repo,
+      goal: "修复 add 函数，让测试通过",
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      prompter,
+      gatewayFor: (role) => (role === "driver" ? driver : worker),
+      approver: async () => "allow_once",
+      write: out.write,
+      printError: out.printError,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(out.text).toContain("NEEDS_REVIEW");
+    expect(out.text).toContain("已取消合并");
+    expect(prompter.prompts.some((prompt) => prompt.includes("仍要人工确认合并吗"))).toBe(true);
+    const showOut = collector();
+    runRunsShow(result.runId!, { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: showOut.write });
+    expect(showOut.text).toContain("decision.override");
+    expect(showOut.text).toContain("merge.completed");
+  });
+
+  it("supports rework from the ResultCard prompt and then merges the second attempt", async () => {
+    const fixture = repo();
+    const wrongFix = toolCallEvents("w1", "edit_file", {
+      path: "src/calc.js",
+      oldString: "exports.add = (a, b) => a - b;",
+      newString: "exports.add = (a, b) => a * b;",
+    });
+    const driver = new ScriptedGateway([
+      planSubmitCall(planDraft()),
+      dispatchCall("T1", undefined, "d1"),
+      textEvents("第一次验证失败。"),
+      dispatchCall("T1", "请改成 a + b", "d2"),
+      textEvents("已重做并验证通过。"),
+    ]);
+    const worker = new ScriptedGateway([wrongFix, textEvents("改成了乘法。"), fixCalcToolCall("w2"), textEvents("已改成加法。")]);
+    const prompter = new ScriptedPrompter(["y", "r", "测试失败，请改成加法", "m"]);
+    const out = collector();
+    const result = await runConvoyCommand({
+      cwd: fixture.repo,
+      goal: "修复 add 函数",
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      prompter,
+      gatewayFor: (role) => (role === "driver" ? driver : worker),
+      write: out.write,
+      printError: out.printError,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(out.text).toContain("REJECTED");
+    expect(out.text).toContain("VERIFIED");
+    expect(out.text).toContain("✗ test");
+    expect(out.text).toContain("✓ test");
+    expect(prompter.prompts.some((prompt) => prompt.includes("打回原因"))).toBe(true);
+    const showOut = collector();
+    runRunsShow(result.runId!, { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: showOut.write });
+    expect(showOut.text).toContain("decision.rework");
+    expect(showOut.text).toContain("decision.accepted");
+  });
+
+  it("fails closed and saves the run when no interactive prompter is available", async () => {
+    const fixture = repo();
+    const driver = new ScriptedGateway([
+      planSubmitCall(planDraft()),
+      textEvents("非交互环境拒绝了计划，需要用户手动确认。"),
+    ]);
+    const worker = new ScriptedGateway([]);
+    const out = collector();
+    const result = await runConvoyCommand({
+      cwd: fixture.repo,
+      goal: "修复 add 函数",
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      gatewayFor: (role) => (role === "driver" ? driver : worker),
+      write: out.write,
+      printError: out.printError,
+    });
+    // Driver was told the plan was rejected in a non-interactive environment, then replied.
+    expect(result.exitCode).toBe(0);
+    expect(out.text).toContain("非交互环境无法确认计划");
+    expect(driver.requests).toHaveLength(2);
+    expect(JSON.stringify(driver.requests[1]!.messages)).toContain("非交互环境无法确认计划");
+  });
+
+  it("prints readable errors with exit code 2 for missing key and codex worker", () => {
+    const fixture = repo();
+    const home = path.join(fixture.base, "empty-home");
+    const env: NodeJS.ProcessEnv = { ...process.env, YF_HOME: home };
+    delete env.OPENCODE_API_KEY;
+    const missingKey = spawnSync(process.execPath, ["--import", "tsx", cliPath, "--cwd", fixture.repo, "run", "修复 add"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env,
+    });
+    expect(missingKey.status).toBe(2);
+    expect(missingKey.stderr).toContain("OPENCODE_API_KEY");
+
+    const codex = spawnSync(process.execPath, ["--import", "tsx", cliPath, "--cwd", fixture.repo, "run", "--worker", "codex", "修复 add"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...env, OPENCODE_API_KEY: "sk-dummy-not-used" },
+    });
+    expect(codex.status).toBe(2);
+    expect(codex.stderr).toContain("M4");
+  });
+});

@@ -295,3 +295,139 @@ export function createWorkerTools(): ToolDefinition[] {
     }),
   ];
 }
+
+const repoReadSchema = z.object({
+  path: z.string().min(1).describe("相对于仓库根目录的文件路径"),
+  startLine: z.number().int().min(1).optional().describe("起始行号（1 起，默认 1）"),
+  endLine: z.number().int().min(1).optional().describe("结束行号（含，默认最多显示 200 行）"),
+});
+
+const repoGlobSchema = z.object({
+  pattern: z.string().min(1).describe("glob 模式，例如 **/*.ts 或 src/**/*.test.ts"),
+  maxResults: z.number().int().min(1).max(5000).optional(),
+});
+
+const repoGrepSchema = z.object({
+  pattern: z.string().min(1).describe("JavaScript 正则表达式"),
+  glob: z.string().min(1).optional().describe("可选：只在这些文件里搜索（glob 模式）"),
+  maxResults: z.number().int().min(1).max(MAX_GREP_RESULTS).optional(),
+});
+
+/**
+ * Read-only repository tools for the Driver seat. There are deliberately no write or exec tools here:
+ * the driver's tool registry must be physically incapable of modifying files or running commands.
+ */
+export function createDriverReadTools(): ToolDefinition[] {
+  return [
+    defineTool({
+      name: "repo_read",
+      description: "只读查看仓库内的文本文件，返回带行号的内容。",
+      inputSchema: repoReadSchema,
+      risk: "read",
+      getTargetPath: (args) => args.path,
+      execute: (args, ctx) => {
+        const { absolutePath, relativePath } = resolveToolPath(ctx, args.path);
+        if (!existsSync(absolutePath)) return { content: `文件不存在: ${relativePath}`, isError: true };
+        const stat = statSync(absolutePath);
+        if (stat.isDirectory()) return { content: `这是一个目录，不是文件: ${relativePath}`, isError: true };
+        const buffer = readFileSync(absolutePath);
+        if (looksBinary(buffer)) return { content: `看起来是二进制文件: ${relativePath}`, isError: true };
+        const lines = buffer.toString("utf8").split(/\r?\n/);
+        const total = lines.length;
+        const start = clampInt(args.startLine, 1, 1, Math.max(1, total));
+        const requestedEnd = args.endLine ?? start + DEFAULT_READ_LINES - 1;
+        if (args.endLine !== undefined && args.endLine < start) {
+          return { content: `endLine (${args.endLine}) 不能小于 startLine (${start})`, isError: true };
+        }
+        const end = Math.min(total, requestedEnd, start + MAX_READ_LINES - 1);
+        const numbered: string[] = [];
+        for (let index = start - 1; index < end; index++) numbered.push(`${index + 1}: ${lines[index] ?? ""}`);
+        const footer =
+          end < total ? `\n[已显示第 ${start}-${end} 行，共 ${total} 行]` : `\n[共 ${total} 行]`;
+        return { content: numbered.join("\n") + footer };
+      },
+    }),
+    defineTool({
+      name: "repo_glob",
+      description: "按 glob 模式列出仓库内文件（忽略 node_modules 与 .git），按路径排序。",
+      inputSchema: repoGlobSchema,
+      risk: "read",
+      execute: (args, ctx) => {
+        const root = resolveInsideRoot(ctx.workspaceRoot, ".");
+        const max = clampInt(args.maxResults, DEFAULT_GLOB_RESULTS, 1, 5000);
+        let files: string[];
+        try {
+          files = fg.sync(args.pattern, {
+            cwd: root.realRoot,
+            onlyFiles: true,
+            dot: false,
+            unique: true,
+            followSymbolicLinks: false,
+            ignore: IGNORE_PATTERNS,
+          });
+        } catch (error) {
+          return { content: `无效的 glob 模式: ${(error as Error).message}`, isError: true };
+        }
+        files.sort();
+        const shown = files.slice(0, max);
+        if (shown.length === 0) return { content: "未匹配到文件。" };
+        const footer = files.length > shown.length ? `\n[共 ${files.length} 个匹配，仅显示前 ${shown.length} 个]` : "";
+        return { content: shown.join("\n") + footer };
+      },
+    }),
+    defineTool({
+      name: "repo_grep",
+      description: "在仓库文本文件中按正则搜索，返回 file:line: text（忽略 node_modules 与 .git）。",
+      inputSchema: repoGrepSchema,
+      risk: "read",
+      execute: (args, ctx) => {
+        const root = resolveInsideRoot(ctx.workspaceRoot, ".");
+        let regex: RegExp;
+        try {
+          regex = new RegExp(args.pattern);
+        } catch (error) {
+          return { content: `无效的正则表达式: ${(error as Error).message}`, isError: true };
+        }
+        const max = clampInt(args.maxResults, DEFAULT_GREP_RESULTS, 1, MAX_GREP_RESULTS);
+        let candidates: string[];
+        try {
+          candidates = fg.sync(args.glob ?? "**/*", {
+            cwd: root.realRoot,
+            onlyFiles: true,
+            dot: false,
+            unique: true,
+            followSymbolicLinks: false,
+            ignore: IGNORE_PATTERNS,
+          });
+        } catch (error) {
+          return { content: `无效的 glob 模式: ${(error as Error).message}`, isError: true };
+        }
+        candidates.sort();
+        const matches: string[] = [];
+        for (const relative of candidates) {
+          if (matches.length >= max) break;
+          const absolute = path.join(root.realRoot, relative);
+          let buffer: Buffer;
+          try {
+            const stat = statSync(absolute);
+            if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+            buffer = readFileSync(absolute);
+          } catch {
+            continue;
+          }
+          if (looksBinary(buffer)) continue;
+          const lines = buffer.toString("utf8").split(/\r?\n/);
+          for (let index = 0; index < lines.length; index++) {
+            const line = lines[index] ?? "";
+            if (!regex.test(line)) continue;
+            const trimmed = line.length > 300 ? `${line.slice(0, 300)}…` : line;
+            matches.push(`${relative.split(path.sep).join("/")}:${index + 1}: ${trimmed.trim()}`);
+            if (matches.length >= max) break;
+          }
+        }
+        if (matches.length === 0) return { content: "未找到匹配。" };
+        return { content: matches.join("\n") };
+      },
+    }),
+  ];
+}

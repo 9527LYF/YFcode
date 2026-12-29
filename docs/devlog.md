@@ -74,3 +74,22 @@ $ pnpm yf init --yes
 - AI SDK 7 不接受在 `messages` 里放 system 角色，网关改为把所有 system 消息合并后经 `instructions` 选项传入，其余消息保持模型无关格式。
 - `commandCacheKey` 对带 `-` 选项开头的命令（如 `node -e ...`、`pnpm -C ...`、`powershell -Command ...`）不生成缓存键，防止 `[s]` 把 `node -e` 之类的任意代码执行归为同一类而放的过宽；只对 `程序 + 普通子命令`（如 `pnpm test`、`git status`）记忆。
 - Solo 不写 Ledger 的 run/task/attempt 投影，仅落 `SessionLog` JSONL 与 `ArtifactStore`（与 v4-plan §15 一致）。
+
+## M3 · Convoy（原生 Worker）与证据闭环（2026-12-29）— 代码与离线验证完成
+
+**交付**
+
+- `@yfcode/workspace`：`GitWorkspace`（隔离空 git config + 空 hooks 路径；`createAttemptWorktree` 建 `~/.yf/worktrees/<repoHash>/<runShort>/<taskId>/<attemptId>` 与分支 `yf/<runShort>/<taskId>/<attemptId>`；`collectSubmission` 对未提交改动以 `YFcode <yfcode@local>` 身份系统提交、空改动返回 `emptyDiff`、commits/changedFiles 全部由 git 计算；`diffPatch`；`mergeAttemptIntoIntegration` 在独立 integration worktree 做 `--no-ff` 合并，冲突自动 `merge --abort` 并返回 conflict；主工作区/index/分支不触碰）；`checkScope`（picomatch，dot+Windows nocase）；`runArgv`（cross-spawn 直接 argv、无 shell、Windows `.cmd` 兼容、超时杀进程树、输出上限、`spawnError`）；`scrubEnv`。
+- `@yfcode/engine`：`ToolPolicy` 支持 `allowedWriteGlobs` / `mustNotEditGlobs`（受保护路径优先报告）；新增只读 `createDriverReadTools()`（`repo_read` / `repo_glob` / `repo_grep`，无任何写/执行工具）；`ToolRisk` 增加 `orchestrate`。
+- `@yfcode/orchestrator`：`ConvoySession` / `runConvoy`（Run/FlightState 持久化；`plan_submit` 校验验证命令、合并 protectedPaths、冻结 TaskContract、渲染 PlanCard、用户确认/拒绝；`task_dispatch` → worktree → 可选 `project.yaml.setup` → 原生 Worker → 提交收集 → `verifyAttempt` → EvidenceBundle → `result_ready` 待决策 → 证据摘要回灌 Driver；`evidence_read`、`ask_user`；结果决策 `merge` / `merge_override`（仅 needs_review，记 `decision.override`）/ `rework`（新 Attempt + feedback）/ `abandon` / `save`；合并冲突记 `merge.failed` 并保持 pending；`reconcileInterrupted()` 把崩溃残留的活跃 Run/Attempt 标 interrupted、保留 result_ready）；`NativeWorkerRunner`（独立新会话 + SessionLog，合同简报含 allowedPaths/mustNotEdit/验证命令名/feedback，带 glob 限制的 ToolPolicy）；`verifyAttempt` L0 判定（空改动/命令失败或超时→rejected；越界/受保护/无命令→needs_review；spawnError/Worker 未完成→error；全绿且范围干净→verified；命令输出与 diff 全量入 artifact，证据封存 digest）；`cards.ts`（`renderPlanCard` / `renderResultCard` / `renderRunList` / `renderRunShow`）。
+- CLI：`yf run <goal...> [--worker] [--model]`（PlanCard 确认、Worker bash 交互审批 `[a]/[s]/[d]`、ResultCard 决策、needs_review 二次确认、rework 原因、非交互 fail-closed）；`yf runs`、`yf runs show <runId>`。
+- 支撑改动：`.yf/project.yaml` 新增可选 `setup` 命令（`pnpm install --frozen-lockfile --prefer-offline`，每个新 worktree 执行一次，失败记 error evidence 不归咎 Worker）；contracts `EVENT_TYPES` 增加 `run.completed`/`merge.completed`/`merge.failed`；`TaskContract.worker.kind` 改为 concrete native|codex。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：22 个测试文件、151 通过 / 1 跳过（152）。
+- 真实模型 smoke（临时 Node 演示仓库 `yf-real-convoy`，`node --import tsx apps/cli/src/index.ts --cwd … run --worker native`，使用 `~/.yf/config.yaml` 的 OpenCode Go key）：真实 Driver（deepseek-v4.1-flash）只读调研 5 个文件 → `plan_submit` 输出 PlanCard（用户输入 y）→ `task_dispatch` → 原生 Worker 读文件、`edit_file` 修复 `add`（尝试 bash 自测时因 CLI 当时未装配交互审批器被拒，如实声明未执行测试）→ 验证器独立运行 `node tests/calc.test.js` exit 0 → ResultCard（tokens 13205 in / 666 out）→ 用户输入 m 合并到 `yf/integration/c93b`，主检出未动；`yf runs` / `yf runs show run_c93b15be7a61` 正常展示。额外修复：`yf run` 命令现在默认给 Worker 装配与 Solo 相同的交互审批器；Driver 提示词澄清合并只进集成分支、不改主工作区。
+
+**已知边界**
+
+- 新 worktree 没有 `node_modules`；D:\YFcode 自举 smoke 依赖 `.yf/project.yaml` 的可选 `setup`（未做 setup 缓存）。自举 smoke 结果见后续补充。

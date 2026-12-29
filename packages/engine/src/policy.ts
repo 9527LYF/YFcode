@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import picomatch from "picomatch";
 import { PathOutsideError } from "./errors.js";
 import { isGitMetadataPath, resolveInsideRoot } from "./path-utils.js";
 import type { PolicyResult, ToolDefinition } from "./types.js";
@@ -67,6 +68,10 @@ export function commandCacheKey(command: string): string | undefined {
 
 export interface ToolPolicyOptions {
   workspaceRoot: string;
+  /** When provided, a write is only allowed if the root-relative POSIX path matches one of these globs. */
+  allowedWriteGlobs?: string[];
+  /** Root-relative globs that must never be modified (protected paths / mustNotEdit). */
+  mustNotEditGlobs?: string[];
 }
 
 /**
@@ -79,15 +84,23 @@ export interface ToolPolicyOptions {
 export class ToolPolicy {
   readonly workspaceRoot: string;
   readonly #sessionAllowed = new Set<string>();
+  readonly #allowedWriteMatchers: Array<(input: string) => boolean> | null;
+  readonly #mustNotEditMatchers: Array<(input: string) => boolean>;
 
   constructor(options: ToolPolicyOptions) {
     this.workspaceRoot = path.resolve(options.workspaceRoot);
     // Fail fast if the workspace root does not exist.
     realpathSync(this.workspaceRoot);
+    const globOptions = { dot: true, nocase: process.platform === "win32" };
+    this.#allowedWriteMatchers =
+      options.allowedWriteGlobs === undefined
+        ? null
+        : options.allowedWriteGlobs.map((pattern) => picomatch(pattern, globOptions));
+    this.#mustNotEditMatchers = (options.mustNotEditGlobs ?? []).map((pattern) => picomatch(pattern, globOptions));
   }
 
   evaluate(tool: Pick<ToolDefinition, "name" | "risk" | "getTargetPath" | "getCommand">, args: Record<string, unknown>): PolicyResult {
-    if (tool.risk === "read") {
+    if (tool.risk === "read" || tool.risk === "orchestrate") {
       const target = tool.getTargetPath?.(args);
       if (target !== undefined) {
         try {
@@ -117,6 +130,12 @@ export class ToolPolicy {
       }
       if (isGitMetadataPath(resolved.relativePath)) {
         return { action: "deny", reason: `不能修改 git 内部文件: ${resolved.relativePath}` };
+      }
+      if (this.#mustNotEditMatchers.some((matcher) => matcher(resolved.relativePath))) {
+        return { action: "deny", reason: `路径属于禁止修改范围（mustNotEdit/protectedPaths）: ${resolved.relativePath}` };
+      }
+      if (this.#allowedWriteMatchers !== null && !this.#allowedWriteMatchers.some((matcher) => matcher(resolved.relativePath))) {
+        return { action: "deny", reason: `路径不在允许写入范围（allowedPaths）内: ${resolved.relativePath}` };
       }
       return { action: "allow", reason: `工作区内写入: ${resolved.relativePath}` };
     }

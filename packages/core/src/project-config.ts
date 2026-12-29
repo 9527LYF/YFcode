@@ -17,10 +17,23 @@ export const projectCommandSchema = z.strictObject({
 });
 export type ProjectCommand = z.infer<typeof projectCommandSchema>;
 
+export const projectSetupSchema = z.strictObject({
+  argv: z
+    .array(z.string().min(1))
+    .min(1)
+    .refine((argv) => EXECUTABLE_NAME.test(argv[0] ?? ""), {
+      message: "argv[0] 必须是可执行文件名（不含路径、空格或 shell 元字符）",
+    }),
+  timeoutSec: z.number().int().positive().optional(),
+});
+export type ProjectSetup = z.infer<typeof projectSetupSchema>;
+
 const projectConfigFileSchema = z.strictObject({
   version: z.literal(1),
   name: z.string().min(1),
   commands: z.record(z.string().min(1), projectCommandSchema),
+  /** Optional one-time preparation command run in every fresh attempt worktree (e.g. dependency install). */
+  setup: projectSetupSchema.optional(),
   verification: z
     .strictObject({
       commands: z.array(z.string().min(1)),
@@ -33,6 +46,7 @@ export const projectConfigSchema = z.strictObject({
   version: z.literal(1),
   name: z.string().min(1),
   commands: z.record(z.string().min(1), projectCommandSchema),
+  setup: projectSetupSchema.optional(),
   verification: z.strictObject({
     commands: z.array(z.string().min(1)),
   }),
@@ -79,6 +93,7 @@ export function parseProjectConfig(text: string, sourceLabel = ".yf/project.yaml
     version: file.version,
     name: file.name,
     commands: file.commands,
+    ...(file.setup ? { setup: file.setup } : {}),
     verification: { commands: verificationCommands },
     protectedPaths: [...new Set(protectedPaths)],
   };

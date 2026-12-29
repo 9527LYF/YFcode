@@ -12,6 +12,7 @@
     "@yfcode/core": "workspace:*",
     "@yfcode/engine": "workspace:*",
     "@yfcode/workspace": "workspace:*",
-    "@yfcode/adapter-codex": "workspace:*"
+    "@yfcode/adapter-codex": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

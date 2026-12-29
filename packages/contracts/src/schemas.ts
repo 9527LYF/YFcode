@@ -80,7 +80,7 @@ export const taskContractSchema = z.object({
     commands: z.array(z.string().min(1)),
   }),
   worker: z.object({
-    kind: workerKindSchema,
+    kind: concreteWorkerKindSchema,
   }),
   budget: z.object({
     maxSteps: z.number().int().positive().optional(),
@@ -327,6 +327,7 @@ export type FlightState = z.infer<typeof flightStateSchema>;
 
 export const EVENT_TYPES = [
   "run.created",
+  "run.completed",
   "state.changed",
   "flight.updated",
   "brain.switched",
@@ -341,6 +342,8 @@ export const EVENT_TYPES = [
   "decision.rework",
   "decision.abandoned",
   "decision.override",
+  "merge.completed",
+  "merge.failed",
   "approval.requested",
   "approval.resolved",
   "policy.denied",

@@ -586,6 +586,9 @@ commands:
     timeoutSec: 300
   lint:
     argv: ["pnpm", "lint"]
+setup:                     # 可选：每次在新 attempt worktree 里执行的准备命令（如安装依赖）
+  argv: ["pnpm", "install", "--frozen-lockfile", "--prefer-offline"]
+  timeoutSec: 180
 protectedPaths:
   - ".yf/**"
   - "pnpm-lock.yaml"

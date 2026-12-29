@@ -13,6 +13,13 @@ commands:
       - pnpm
       - typecheck
     timeoutSec: 300
+setup:
+  argv:
+    - pnpm
+    - install
+    - --frozen-lockfile
+    - --prefer-offline
+  timeoutSec: 180
 verification:
   commands:
     - test

@@ -1,2 +1,3 @@
-// @yfcode/workspace — git/worktree/commit/diff/scope checks (implemented in M3).
-export {};
+export * from "./git.js";
+export * from "./process.js";
+export * from "./scope.js";

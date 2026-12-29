@@ -2,6 +2,8 @@
 import { Command } from "commander";
 import { YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
+import { runConvoyCommand } from "./commands/run.js";
+import { runRunsList, runRunsShow } from "./commands/runs.js";
 import { runSolo } from "./commands/solo.js";
 import { VERSION } from "./version.js";
 
@@ -41,6 +43,38 @@ export function createProgram(): Command {
         ...(options.model ? { model: options.model } : {}),
       });
       process.exitCode = result.exitCode;
+    });
+
+  program
+    .command("run <goal...>")
+    .description("Convoy 模式：Driver 只读规划并签合同，Worker 在隔离 worktree 执行，验证后交付证据")
+    .option("--worker <kind>", "指定 Worker 类型（native；codex 将在 M4 接入）")
+    .option("--model <id>", "覆盖 Driver 模型 id")
+    .action(async (goalParts: string[], options: { worker?: string; model?: string }, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      const result = await runConvoyCommand({
+        cwd: globals.cwd,
+        goal: goalParts.join(" "),
+        ...(options.worker ? { worker: options.worker } : {}),
+        ...(options.model ? { model: options.model } : {}),
+      });
+      process.exitCode = result.exitCode;
+    });
+
+  const runsCommand = program
+    .command("runs")
+    .description("列出本仓库的 Runs")
+    .action((_options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runRunsList({ cwd: globals.cwd });
+    });
+
+  runsCommand
+    .command("show <runId>")
+    .description("查看某个 Run 的状态、证据与事件时间线")
+    .action((runId: string, _options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runRunsShow(runId, { cwd: globals.cwd });
     });
 
   return program;

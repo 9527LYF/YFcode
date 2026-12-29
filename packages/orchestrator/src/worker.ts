@@ -1,0 +1,152 @@
+import { newId, type ConcreteWorkerKind, type TaskContract } from "@yfcode/contracts";
+import { SessionLog, type ArtifactStore, type Redactor } from "@yfcode/core";
+import {
+  AgentLoop,
+  buildWorkerSystemPrompt,
+  createWorkerTools,
+  ToolPolicy,
+  type AgentObserver,
+  type Approver,
+  type ModelGateway,
+} from "@yfcode/engine";
+
+export interface WorkerRunInput {
+  runId: string;
+  contract: TaskContract;
+  attemptId: string;
+  worktreePath: string;
+  branch: string;
+  baseCommit: string;
+  feedback?: string;
+}
+
+export type WorkerOutcomeStatus = "done" | "failed" | "cancelled" | "interrupted";
+
+export interface WorkerOutcome {
+  status: WorkerOutcomeStatus;
+  summary: string;
+  sessionId?: string;
+  rawLogRef?: string;
+  tokens?: { input?: number; output?: number };
+  durationMs: number;
+  error?: string;
+}
+
+export interface WorkerRunner {
+  readonly kind: ConcreteWorkerKind;
+  run(input: WorkerRunInput): Promise<WorkerOutcome>;
+}
+
+/** System-prompt addendum that turns the generic worker prompt into a concrete task contract. */
+export function renderContractBrief(contract: TaskContract, feedback?: string): string {
+  const lines = [
+    `## 任务合同 ${contract.id}`,
+    `- 任务：${contract.title}（${contract.taskType}）`,
+    `- 目标：${contract.goal}`,
+    `- 允许修改的路径（allowedPaths）：${contract.scope.allowedPaths.join(", ")}`,
+    `- 禁止修改（mustNotEdit / protectedPaths）：${contract.scope.mustNotEdit.join(", ") || "（无额外）"}`,
+    `- 合同验证命令名（来自 .yf/project.yaml）：${contract.verification.commands.join(", ") || "（无）"}`,
+  ];
+  if (contract.inputs.files && contract.inputs.files.length > 0) {
+    lines.push(`- 参考文件：${contract.inputs.files.join(", ")}`);
+  }
+  if (contract.inputs.brief.trim().length > 0) {
+    lines.push("", "## 补充说明", contract.inputs.brief.trim());
+  }
+  lines.push(
+    "",
+    "## 合同约束（重要）",
+    "- 只允许在 allowedPaths 范围内写文件；越界写入会被工具策略拒绝并返回错误。",
+    "- 不要修改 mustNotEdit / protectedPaths 中的文件。",
+    "- 不要 git commit / push；系统会在你结束后自动收集并提交工作区改动。",
+    "- 完成后用一段简洁的文字总结：改了什么、自己运行了哪些检查、还有什么风险或未决问题。",
+  );
+  if (feedback && feedback.trim().length > 0) {
+    lines.push("", "## 上一轮交付被打回的反馈（本次必须处理）", feedback.trim());
+  }
+  return lines.join("\n");
+}
+
+export interface NativeWorkerRunnerOptions {
+  gateway: ModelGateway;
+  model: string;
+  maxSteps: number;
+  artifacts: ArtifactStore;
+  redactor: Redactor;
+  sessionsDir: string;
+  approver?: Approver;
+  observer?: AgentObserver;
+}
+
+/** Runs the native Worker seat (same AgentLoop engine, write tools, worktree-scoped policy). */
+export class NativeWorkerRunner implements WorkerRunner {
+  readonly kind = "native" as const;
+  readonly #options: NativeWorkerRunnerOptions;
+
+  constructor(options: NativeWorkerRunnerOptions) {
+    this.#options = options;
+  }
+
+  async run(input: WorkerRunInput): Promise<WorkerOutcome> {
+    const startedAt = Date.now();
+    const options = this.#options;
+    const sessionId = newId("session");
+    const sessionLog = SessionLog.forSession(options.sessionsDir, sessionId, options.redactor);
+    sessionLog.append("session.started", {
+      mode: "worker",
+      workerKind: "native",
+      runId: input.runId,
+      taskId: input.contract.taskId,
+      attemptId: input.attemptId,
+      model: options.model,
+      worktreePath: input.worktreePath,
+    });
+
+    const policy = new ToolPolicy({
+      workspaceRoot: input.worktreePath,
+      allowedWriteGlobs: input.contract.scope.allowedPaths,
+      mustNotEditGlobs: input.contract.scope.mustNotEdit,
+    });
+    const systemPrompt = buildWorkerSystemPrompt({
+      repoRoot: input.worktreePath,
+      mode: "worker",
+      extraInstructions: renderContractBrief(input.contract, input.feedback),
+    });
+    const loop = new AgentLoop({
+      gateway: options.gateway,
+      model: options.model,
+      systemPrompt,
+      tools: createWorkerTools(),
+      policy,
+      workingDir: input.worktreePath,
+      workspaceRoot: input.worktreePath,
+      ...(options.approver ? { approver: options.approver } : {}),
+      sessionLog,
+      artifacts: options.artifacts,
+      ...(options.observer ? { observer: options.observer } : {}),
+      maxSteps: options.maxSteps,
+    });
+
+    const result = await loop.runTurn("请按任务合同完成工作。");
+    const durationMs = Date.now() - startedAt;
+    const tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
+    sessionLog.append("session.closed", { status: result.status });
+    if (result.status === "completed") {
+      return {
+        status: "done",
+        summary: result.text.trim().slice(-4000) || "（Worker 未输出文字总结）",
+        sessionId,
+        tokens,
+        durationMs,
+      };
+    }
+    return {
+      status: result.status === "cancelled" ? "cancelled" : "failed",
+      summary: result.error ?? result.text.trim(),
+      sessionId,
+      tokens,
+      durationMs,
+      error: result.error ?? `Worker 未正常完成（${result.status}）`,
+    };
+  }
+}

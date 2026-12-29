@@ -131,4 +131,24 @@ describe("ToolPolicy", () => {
     const glob = toolByName("glob");
     expect(policy.evaluate(glob, { pattern: "**/*.ts" }).action).toBe("allow");
   });
+
+  it("enforces allowedWriteGlobs and mustNotEditGlobs for convoy workers", () => {
+    const write = toolByName("write_file");
+    const scoped = new ToolPolicy({
+      workspaceRoot: root,
+      allowedWriteGlobs: ["src/auth/**", "tests/auth/**"],
+      mustNotEditGlobs: ["pnpm-lock.yaml", "**/*.protected.ts"],
+    });
+    expect(scoped.evaluate(write, { path: "src/auth/login.ts" }).action).toBe("allow");
+    expect(scoped.evaluate(write, { path: "tests/auth/login.test.ts" }).action).toBe("allow");
+    const outside = scoped.evaluate(write, { path: "src/other/x.ts" });
+    expect(outside.action).toBe("deny");
+    expect(outside).toMatchObject({ reason: expect.stringContaining("allowedPaths") });
+    const protectedFile = scoped.evaluate(write, { path: "pnpm-lock.yaml" });
+    expect(protectedFile.action).toBe("deny");
+    expect(protectedFile).toMatchObject({ reason: expect.stringContaining("mustNotEdit") });
+    expect(scoped.evaluate(write, { path: "src/auth/foo.protected.ts" }).action).toBe("deny");
+    // Reading outside allowedWriteGlobs stays allowed inside the workspace root.
+    expect(scoped.evaluate(toolByName("read_file"), { path: "package.json" }).action).toBe("allow");
+  });
 });

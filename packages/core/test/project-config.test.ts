@@ -82,6 +82,13 @@ protectedPaths: [".yf/**", ".yf/**", "pnpm-lock.yaml"]
   it("reports YAML syntax errors", () => {
     expect(() => parseProjectConfig("version: [oops")).toThrow(/不是合法的 YAML/);
   });
+
+  it("parses an optional setup command and rejects malformed setup argv", () => {
+    const withSetup = parseProjectConfig(`${VALID}\nsetup:\n  argv: ["pnpm", "install", "--frozen-lockfile"]\n  timeoutSec: 180\n`);
+    expect(withSetup.setup).toEqual({ argv: ["pnpm", "install", "--frozen-lockfile"], timeoutSec: 180 });
+    expect(() => parseProjectConfig(`${VALID}\nsetup:\n  argv: []\n`)).toThrow(/argv/);
+    expect(() => parseProjectConfig(`${VALID}\nsetup:\n  argv: ["rm -rf /"]\n`)).toThrow(/可执行文件名/);
+  });
 });
 
 describe("loadProjectConfig", () => {
