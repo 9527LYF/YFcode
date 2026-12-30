@@ -25,6 +25,7 @@ import type { AgentObserver, Approver, ModelGateway } from "@yfcode/engine";
 import { GitWorkspace, runArgv, scrubEnv } from "@yfcode/workspace";
 import type { ConvoyCallbacks, ConvoyResult, RunConvoyOptions, UnattendedPolicy } from "./convoy.js";
 import { runConvoy } from "./convoy.js";
+import type { TestAuthorRunner } from "./test-author.js";
 import type { WorkerRunner } from "./worker.js";
 
 export interface BatchReportItem {
@@ -125,6 +126,7 @@ export interface RunBatchOptions {
   codexCommand?: string;
   signal?: AbortSignal;
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
+  testAuthorRunner?: TestAuthorRunner;
   budgetMinutes: number;
   maxCostUsd?: number;
   concurrency: number;
@@ -476,6 +478,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
           ...(options.observerFor ? { observerFor: options.observerFor } : {}),
           ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
           ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
+          ...(options.testAuthorRunner ? { testAuthorRunner: options.testAuthorRunner } : {}),
           signal: combinedSignal,
           unattended: { policy: unattendedPolicy },
           budget: { maxMinutes: Math.max(0.0001, remainingMs / 60_000) },

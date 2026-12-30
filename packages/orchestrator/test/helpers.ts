@@ -24,6 +24,7 @@ import type {
   RunConvoyOptions,
   WorkerOutcome,
   WorkerRunner,
+  TestAuthorRunner,
 } from "../src/index.js";
 import { runConvoy, type ConvoyResult } from "../src/index.js";
 
@@ -203,6 +204,7 @@ export interface RunHarnessOptions {
   codexTimeoutSec?: number;
   retry?: YfConfig["retry"];
   budget?: { maxMinutes?: number };
+  testAuthorRunner?: TestAuthorRunner;
   signal?: AbortSignal;
   goal?: string;
 }
@@ -255,6 +257,7 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
     ...(options.budget ? { budget: options.budget } : {}),
+    ...(options.testAuthorRunner ? { testAuthorRunner: options.testAuthorRunner } : {}),
   };
   const result = await runConvoy(runOptions);
   return { result, driverGateway, workerGateway, logs };

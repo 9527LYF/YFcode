@@ -11,6 +11,7 @@ export interface YfPaths {
   artifactsDir: string;
   worktreesDir: string;
   setupCacheDir: string;
+  gatesDir: string;
 }
 
 export interface ResolveYfPathsOptions {
@@ -31,12 +32,13 @@ export function resolveYfPaths(options: ResolveYfPathsOptions = {}): YfPaths {
     artifactsDir: path.join(home, "artifacts"),
     worktreesDir: path.join(home, "worktrees"),
     setupCacheDir: path.join(home, "setup-cache"),
+    gatesDir: path.join(home, "gates"),
   };
 }
 
 /** Creates the directories YFcode writes to. Idempotent. */
 export function ensureYfDirs(paths: YfPaths): void {
-  for (const dir of [paths.home, paths.sessionsDir, paths.artifactsDir, paths.worktreesDir, paths.setupCacheDir]) {
+  for (const dir of [paths.home, paths.sessionsDir, paths.artifactsDir, paths.worktreesDir, paths.setupCacheDir, paths.gatesDir]) {
     mkdirSync(dir, { recursive: true });
   }
 }

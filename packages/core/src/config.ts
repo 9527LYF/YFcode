@@ -33,6 +33,7 @@ export const yfConfigSchema = z.strictObject({
     driver: z.string().min(1),
     worker: z.string().min(1),
     codex: z.string().min(1),
+    testAuthor: z.string().min(1),
   }),
   worker: z.strictObject({
     default: z.enum(["native", "codex", "auto"]),
@@ -64,6 +65,7 @@ export function defaultConfig(): YfConfig {
       driver: DEFAULT_MODEL,
       worker: DEFAULT_MODEL,
       codex: DEFAULT_CODEX_MODEL,
+      testAuthor: DEFAULT_MODEL,
     },
     worker: { default: "native" },
     limits: {

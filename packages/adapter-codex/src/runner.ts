@@ -87,6 +87,16 @@ export function buildCodexPrompt(contract: TaskContract, feedback?: string): str
   } else if (contract.verification.reproDegraded) {
     lines.push(`验证档位：L0（repro 降级：${contract.verification.reproDegraded.reason}）`);
   }
+  if (contract.verification.gates) {
+    const gates = contract.verification.gates;
+    const publicSpecs = gates.specs.filter((spec) => spec.visibility === "public");
+    lines.push(
+      `验证档位：L2（公开门禁 ${publicSpecs.length} 条：${publicSpecs.map((spec) => `${spec.id}=${spec.argv.join(" ")}`).join("；")}；隐藏门禁 ${gates.specs.length - publicSpecs.length} 条不可见；独立性 ${gates.independenceTier}）`,
+      "门禁文件受保护，禁止修改。",
+    );
+  } else if (contract.verification.gateDegraded) {
+    lines.push(`验证档位：L0（L2 门禁降级：${contract.verification.gateDegraded.reason}）`);
+  }
   if (contract.inputs.brief.trim().length > 0) {
     lines.push("", "补充说明：", contract.inputs.brief.trim());
   }

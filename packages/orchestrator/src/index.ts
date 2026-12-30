@@ -5,5 +5,6 @@ export * from "./inbox-cards.js";
 export * from "./convoy.js";
 export * from "./prompts.js";
 export * from "./repro.js";
+export * from "./test-author.js";
 export * from "./verifier.js";
 export * from "./worker.js";

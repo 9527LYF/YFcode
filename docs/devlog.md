@@ -346,3 +346,25 @@ $ pnpm yf init --yes
 
 - `pnpm typecheck` 通过；`l1.test.ts` 4 个用例通过：① 有效 repro（基线红 exit 1，复跑两次确认，`redSignature.mustMatchAny` 命中）→ 合同 L1、`mustNotEdit` 含 repro 文件、PlanCard 显示 L1、验证 repro 通过 → verified；② 基线已绿 → 降级 L0 `no_valid_red`（attempts=1），不进入 L1，仍按 L0 验证；③ 首次红复跑绿 → 降级 L0 `flaky`（attempts=2）并写 `repro.degraded`；④ Worker 用 shell 篡改受保护 repro 文件 → `repro_tampered:scripts/repro.js` + `touchedProtected`，即使冻结 repro 重跑通过也判 `needs_review` 不 `verified`。
 - 真实 smoke 与 IntentMap/Attestation 合并记录在 S2.4 收官。
+
+## S2.2 · L2 独立 Test Author、隐藏门禁与参考解探针（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/core`：`YfPaths.gatesDir`（`~/.yf/gates`）；配置 `models.testAuthor`（默认 `deepseek-v4.1-flash`）。
+- `@yfcode/contracts`：`gateFileMetaSchema`/`gateSpecSchema`/`gateProbeResultSchema`/`gateRevisionSchema`/`gateDegradedSchema`/`gateVerificationSchema`；`TaskContract.verification` 增加 `gates?`（L2 冻结门禁版本、`gateDir`、公开/隐藏文件元数据、参考文件元数据、`independenceTier`、`probeResult`、`digest`）与 `gateDegraded?`；Evidence 增加 `gate?`；事件 `gate.probed`。
+- `@yfcode/orchestrator` 新增 `test-author.ts`：`TestAuthorRunner` 接口与 `LlmTestAuthorRunner`（独立 AgentLoop 会话，只读工具 + `gate_submit`，无业务写权限；`gateDraftSchema` 要求至少 1 条 public + 1 条 hidden 门禁与私有 `referenceFiles`，每条门禁带 `contractClause`/`derivation`/`argv`/`redSignature?`/文件）；测试/嵌入可注入 `testAuthorRunner`（RunConvoyOptions/RunBatchOptions）。
+- `ConvoySession.#handlePlanSubmit` 的 L2 路径（`verificationLevel="l2"`）：
+  - 调 Test Author 产出 `GateDraft`；校验至少一条 hidden 门禁、存在参考补丁、路径安全、参考补丁不触碰门禁文件/受保护路径/`.git`；
+  - 冻结门禁文件到 `~/.yf/gates/<repoHash>/<taskId>/<gateId>/files/...`（hidden 文件内容不进入合同，仅元数据/hash；public 可带内容），参考补丁存 `.../reference/...`；
+  - GateRunner 在 detached baseline worktree 执行 setup + overlay 全部门禁，逐条确认基线红（`redSignature` 匹配）；再 overlay 参考补丁，逐条确认全绿；任一失败标 `unproven` 并降级（有 repro 则回退 L1，否则 L0 并写 `gateDegraded`）；探针通过则冻结 L2 合同并写 `gate.probed` 事件；
+  - 门禁文件路径强制并入合同 `mustNotEdit`；`independenceTier`：`models.testAuthor === workerModel` 记 `T0`，否则 `T1`（不宣传为独立供应商验证）；PlanCard 显示 L2 gate id、公开/隐藏数量、探针通过、独立性 tier；Worker/Codex 合同简报只包含 public 门禁命令/内容与 hidden 数量，不泄露 hidden 源码或参考补丁。
+- `verifier.ts` L2：
+  - 完整性检查：attempt worktree 中门禁文件 hash 与冻结版本不一致或被 `changedFiles` 改动 → `gate_tampered:*`；测试文件 diff 含 `.skip/.only/xit/xdescribe` → `test_weakened:*`；bugfix/feature 仅改测试无生产路径 → `tests_only_change`；
+  - 验证时从控制面 `gateDir/files` overlay 冻结门禁文件（覆盖被篡改版本，结束后恢复），逐条执行门禁；hidden 门禁证据不保留 stdout/stderr 尾部（仅 logRef/exit/duration），public 保留；门禁失败 → `rejected`，完整性违规 → `needs_review`，不判 `verified`；Evidence 记录 `gate`（gateId/tier/probe/spec 结果）；
+  - Driver 结算摘要显示门禁通过数与完整性违规，不泄露隐藏源码；L2 无项目命令但全部门禁通过可 `verified`。
+
+**验证**
+
+- `pnpm typecheck` 通过；`l2.test.ts` 4 个用例通过：① 注入 Test Author（public+hidden+参考解）→ 基线红/参考绿探针通过 → L2 verified；hidden 文件仅存在 gatesDir、合同 hidden spec 无 content、Worker system prompt 含 public 门禁但不含 hidden 源码标记、Evidence gate 2/2 通过且 hidden 无输出尾部；② public 门禁与项目 test 都通过但 hidden 边界失败 → rejected，hidden 结果无 stdout/stderr 尾部；③ 参考补丁无效 → `gateDegraded=unproven` 降级 L0 并记录 `gate.probed success=false`；④ Worker 用 shell 篡改 hidden 门禁文件 → 验证时恢复冻结版本并记录 `gate_tampered:scripts/yf-gates/hidden.js` + `touchedProtected`，即使门禁实际通过仍 `needs_review` 不 `verified`。
+- 真实 smoke 与 IntentMap/Attestation 合并记录在 S2.4 收官（L2 真实 LLM Test Author 产出按额度可选；核心确定性 GateRunner/Verifier 已由上述集成测试覆盖）。

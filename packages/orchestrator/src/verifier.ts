@@ -5,12 +5,16 @@ import {
   type DeliverableEnvelope,
   type EvidenceBundle,
   type EvidenceVerdict,
+  type GateSpecVerification,
+  type GateVerification,
   type ReproVerification,
   type VerificationVerdict,
 } from "@yfcode/contracts";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { ArtifactStore, ProjectConfig } from "@yfcode/core";
 import { checkScope, runArgv, scrubEnv, type GitWorkspace } from "@yfcode/workspace";
-import { checkOverlayIntegrity, evaluateGreenRun, executeRepro } from "./repro.js";
+import { checkOverlayIntegrity, evaluateGreenRun, executeRepro, writeOverlayFiles } from "./repro.js";
 
 export interface VerifyAttemptInput {
   runId: string;
@@ -70,6 +74,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
     contract.scope.mustNotEdit,
   );
   const reproSpec = contract.verification.repro;
+  const gates = contract.verification.gates;
   const integrityViolations: string[] = [];
   if (reproSpec) {
     for (const violation of checkOverlayIntegrity(envelope.worktreePath, reproSpec.files)) {
@@ -81,11 +86,43 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       }
     }
   }
+  if (gates) {
+    for (const violation of checkOverlayIntegrity(envelope.worktreePath, gates.files)) {
+      integrityViolations.push(
+        violation.startsWith("overlay_tampered:")
+          ? `gate_tampered:${violation.slice("overlay_tampered:".length)}`
+          : `gate_tampered:${violation}`,
+      );
+    }
+    for (const file of envelope.changedFiles) {
+      if (gates.files.some((gateFile) => gateFile.path === file.path)) {
+        integrityViolations.push(`gate_tampered:${file.path}`);
+      }
+    }
+  }
+  const isTestPath = (filePath: string): boolean =>
+    /(^|\/)(tests?|__tests__|spec)(\/|$)/i.test(filePath) || /\.(test|spec)\.[^.]+$/i.test(filePath);
+  const isProductionPath = (filePath: string): boolean =>
+    !isTestPath(filePath) && !filePath.replace(/\\/g, "/").startsWith(".yf/") && !filePath.replace(/\\/g, "/").startsWith("scripts/yf-gates/");
+  for (const file of envelope.changedFiles) {
+    if (isTestPath(file.path) && /(?:\.skip\s*\(|\.only\s*\(|\bxit\s*\(|\bxdescribe\s*\()/i.test(patch)) {
+      integrityViolations.push(`test_weakened:${file.path}`);
+    }
+  }
+  if (
+    (contract.taskType === "bugfix" || contract.taskType === "feature") &&
+    envelope.changedFiles.length > 0 &&
+    !envelope.changedFiles.some((file) => isProductionPath(file.path))
+  ) {
+    integrityViolations.push("tests_only_change");
+  }
 
   const commands: CommandResult[] = [];
   let infraError: string | undefined;
   let reproVerification: ReproVerification | undefined;
+  let gateVerification: GateVerification | undefined;
   let reproFailed = false;
+  let gateFailed = false;
   const emptyDiff = envelope.changedFiles.length === 0 || headCommit === baseCommit;
 
   if (envelope.status !== "done") {
@@ -160,6 +197,68 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
         reproFailed = true;
       }
     }
+    if (infraError === undefined && gates) {
+      const overlayFiles = gates.files.map((file) => ({
+        path: file.path,
+        content: readFileSync(path.join(gates.gateDir, "files", file.path), "utf8"),
+      }));
+      const specs: GateSpecVerification[] = [];
+      let restoreGate: (() => void) | undefined;
+      try {
+        restoreGate = writeOverlayFiles(envelope.worktreePath, overlayFiles);
+        for (const spec of gates.specs) {
+          const cwd = path.resolve(envelope.worktreePath, spec.cwd ?? ".");
+          const root = path.resolve(envelope.worktreePath);
+          if (cwd !== root && !cwd.startsWith(`${root}${path.sep}`)) {
+            infraError = `门禁 ${spec.id} cwd 越界`;
+            break;
+          }
+          const run = await runArgv(spec.argv, {
+            cwd,
+            env: scrubEnv(process.env),
+            timeoutMs: (spec.timeoutSec ?? input.defaultCommandTimeoutSec) * 1000,
+            ...(input.signal ? { signal: input.signal } : {}),
+          });
+          const logRef = input.artifacts.put(commandLogText(spec.argv, run.exitCode, run.timedOut, run.aborted, run.durationMs, run.stdout, run.stderr)).ref;
+          const green = evaluateGreenRun(run);
+          const resultSpec: GateSpecVerification = {
+            id: spec.id,
+            visibility: spec.visibility,
+            argv: [...spec.argv],
+            passed: green.ok,
+            exitCode: run.exitCode,
+            timedOut: run.timedOut,
+            durationMs: run.durationMs,
+            logRef,
+            ...(spec.visibility === "public" && run.stdout.length > 0 ? { stdoutTail: tail(run.stdout) } : {}),
+            ...(spec.visibility === "public" && run.stderr.length > 0 ? { stderrTail: tail(run.stderr) } : {}),
+          };
+          specs.push(resultSpec);
+          if (run.spawnError !== undefined) {
+            infraError = `无法启动门禁 ${spec.id}（${spec.argv.join(" ")}）: ${run.spawnError}`;
+            break;
+          }
+          if (input.signal?.aborted) {
+            infraError = "门禁验证被取消（收到中断信号）";
+            break;
+          }
+          if (!green.ok) gateFailed = true;
+        }
+      } catch (error) {
+        infraError = `门禁 overlay 失败: ${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        restoreGate?.();
+      }
+      if (specs.length > 0 || infraError === undefined) {
+        gateVerification = {
+          gateId: gates.id,
+          independenceTier: gates.independenceTier,
+          baselineRed: gates.probeResult.baselineRed,
+          referenceGreen: gates.probeResult.referenceGreen,
+          specs,
+        };
+      }
+    }
   }
 
   let verificationVerdict: VerificationVerdict;
@@ -176,6 +275,9 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
   } else if (reproFailed) {
     verificationVerdict = "fail";
     verdict = "rejected";
+  } else if (gateFailed) {
+    verificationVerdict = "fail";
+    verdict = "rejected";
   } else if (
     !scopeCheck.withinAllowed ||
     scopeCheck.touchedProtected.length > 0 ||
@@ -183,7 +285,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
   ) {
     verificationVerdict = "needs_review";
     verdict = "needs_review";
-  } else if (commands.length === 0 && !reproVerification?.passed) {
+  } else if (commands.length === 0 && !reproVerification?.passed && !gateVerification?.specs.every((spec) => spec.passed)) {
     // No executable verification configured for this contract: never claim "verified".
     verificationVerdict = "needs_review";
     verdict = "needs_review";
@@ -223,6 +325,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       verdict: verificationVerdict,
       ...(contract.verification.level !== undefined ? { level: contract.verification.level } : {}),
       ...(reproVerification ? { repro: reproVerification } : {}),
+      ...(gateVerification ? { gate: gateVerification } : {}),
       ...(integrityViolations.length > 0 ? { integrityViolations: [...new Set(integrityViolations)].sort() } : {}),
       startedAt,
       endedAt,

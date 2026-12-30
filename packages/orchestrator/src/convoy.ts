@@ -1,10 +1,13 @@
 import path from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import {
   freezeContract,
   flightStateSchema,
   newId,
   planDraftSchema,
+  sha256Hex,
+  sha256Digest,
   shortId,
   type AttemptStatus,
   type BatchCeiling,
@@ -15,6 +18,9 @@ import {
   type FlightAttempt,
   type FlightPhase,
   type FlightState,
+  type GateDegraded,
+  type GateRevision,
+  type GateSpec,
   type PlanDraft,
   type ReproBaseline,
   type ReproDegraded,
@@ -76,7 +82,10 @@ import {
   evaluateRedRun,
   executeRepro,
   freezeReproFiles,
+  safeRelativePath,
+  writeOverlayFiles,
 } from "./repro.js";
+import { LlmTestAuthorRunner, type GateDraft, type TestAuthorRunner } from "./test-author.js";
 import { buildWorkerFailureEvidence, verifyAttempt } from "./verifier.js";
 import { NativeWorkerRunner, type WorkerOutcome, type WorkerRunner } from "./worker.js";
 
@@ -148,6 +157,8 @@ export interface RunConvoyOptions {
   unattended?: UnattendedOptions;
   /** Optional active-time budget (wall minus human waits). */
   budget?: { maxMinutes?: number };
+  /** Injectable Test Author runner (tests / embedding); defaults to an independent LLM session. */
+  testAuthorRunner?: TestAuthorRunner;
 }
 
 export interface ConvoyUsage {
@@ -360,6 +371,14 @@ function describeEvidenceForDriver(contract: TaskContract, attemptId: string, ev
     }`,
   );
   if (evidence.verification.infraError) lines.push(`基础设施错误：${evidence.verification.infraError}`);
+  if (evidence.verification.gate) {
+    const gate = evidence.verification.gate;
+    const passed = gate.specs.filter((spec) => spec.passed).length;
+    lines.push(`门禁：${gate.gateId}（独立性 ${gate.independenceTier}）通过 ${passed}/${gate.specs.length}；隐藏门禁细节仅在控制面证据中保留。`);
+  }
+  if (evidence.verification.integrityViolations && evidence.verification.integrityViolations.length > 0) {
+    lines.push(`完整性违规：${evidence.verification.integrityViolations.join(", ")}`);
+  }
   lines.push(`证据 ID：${evidence.id}（可用 evidence_read 查看完整证据 JSON）。下一步等待用户对 ResultCard 做出合并/打回/放弃的决定。`);
   return lines.join("\n");
 }
@@ -1075,6 +1094,241 @@ class ConvoySession {
     }
   }
 
+  async #prepareL2Gates(
+    draftTask: PlanDraft["tasks"][number],
+    project: ProjectConfig,
+    preliminaryContract: TaskContract,
+  ): Promise<{ gate?: GateRevision; degraded?: GateDegraded; events: NewEvent[] }> {
+    const at = nowIso();
+    const degrade = (reason: GateDegraded["reason"], detail: string) => ({
+      degraded: { reason, detail } satisfies GateDegraded,
+      events: [
+        {
+          runId: this.#runId,
+          type: "gate.probed" as const,
+          payload: { taskId: draftTask.taskId, success: false, reason, detail },
+          createdAt: at,
+        },
+      ],
+    });
+    let draft: GateDraft & { authorSessionId?: string };
+    try {
+      const runner =
+        this.#options.testAuthorRunner ??
+        new LlmTestAuthorRunner({
+          gateway: this.#options.gatewayFor("worker", this.#options.config.models.testAuthor),
+          model: this.#options.config.models.testAuthor,
+          artifacts: this.#artifacts,
+          redactor: this.#options.redactor,
+          sessionsDir: this.#options.paths.sessionsDir,
+        });
+      draft = await runner.run({
+        contract: preliminaryContract,
+        repoRoot: path.resolve(this.#options.repoRoot),
+        taskId: draftTask.taskId,
+        runId: this.#runId,
+        ...(this.#signal ? { signal: this.#signal } : {}),
+      });
+    } catch (error) {
+      return degrade("test_author_failed", errorMessage(error));
+    }
+    if (!draft.specs.some((spec) => spec.visibility === "hidden")) {
+      return degrade("no_hidden_gate", "Test Author 未提供 hidden 门禁");
+    }
+    if (draft.referenceFiles.length === 0) {
+      return degrade("no_reference", "Test Author 未提供私有参考补丁");
+    }
+    const gateFileContents = new Map<string, string>();
+    const specMetas: GateSpec[] = [];
+    try {
+      for (const spec of draft.specs) {
+        const metaFiles: GateSpec["files"] = [];
+        for (const file of spec.files ?? []) {
+          const relative = safeRelativePath(file.path);
+          const previous = gateFileContents.get(relative);
+          if (previous !== undefined && previous !== file.content) {
+            throw new RuntimeError(`门禁文件路径冲突: ${relative}`);
+          }
+          gateFileContents.set(relative, file.content);
+          metaFiles.push({
+            path: relative,
+            sha256: sha256Hex(file.content),
+            ...(spec.visibility === "public" ? { content: file.content } : {}),
+          });
+        }
+        specMetas.push({
+          id: spec.id,
+          kind: "test",
+          visibility: spec.visibility,
+          argv: [...spec.argv],
+          ...(spec.cwd ? { cwd: safeRelativePath(spec.cwd) } : {}),
+          ...(spec.timeoutSec ? { timeoutSec: spec.timeoutSec } : {}),
+          expectedBefore: "fail",
+          expectedAfter: "pass",
+          ...(spec.redSignature ? { redSignature: spec.redSignature } : {}),
+          contractClause: spec.contractClause,
+          derivation: spec.derivation,
+          files: metaFiles,
+        });
+      }
+      for (const file of draft.referenceFiles) {
+        const relative = safeRelativePath(file.path);
+        if (gateFileContents.has(relative)) {
+          throw new RuntimeError(`参考补丁不得修改门禁文件: ${relative}`);
+        }
+        if (checkScope([relative], project.protectedPaths, []).withinAllowed) {
+          throw new RuntimeError(`参考补丁不得修改受保护路径: ${relative}`);
+        }
+      }
+    } catch (error) {
+      return degrade("invalid_gate", errorMessage(error));
+    }
+    const gateId = newId("gate");
+    const gateDir = path.join(this.#options.paths.gatesDir, this.#workspace.repoHash, draftTask.taskId, gateId);
+    const gateFilesMeta = [...gateFileContents.entries()]
+      .map(([filePath, content]) => {
+        const visibility = draft.specs.find((spec) => (spec.files ?? []).some((file) => safeRelativePath(file.path) === filePath))?.visibility;
+        return {
+          path: filePath,
+          sha256: sha256Hex(content),
+          ...(visibility === "public" ? { content } : {}),
+        };
+      })
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const referenceFilesMeta = draft.referenceFiles
+      .map((file) => ({ path: safeRelativePath(file.path), sha256: sha256Hex(file.content) }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    try {
+      for (const [filePath, content] of gateFileContents) {
+        const target = path.join(gateDir, "files", filePath);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, content, "utf8");
+      }
+      for (const file of draft.referenceFiles) {
+        const target = path.join(gateDir, "reference", safeRelativePath(file.path));
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, file.content, "utf8");
+      }
+    } catch (error) {
+      return degrade("invalid_gate", `写入门禁控制面目录失败: ${errorMessage(error)}`);
+    }
+
+    let probeWorktree: string | undefined;
+    try {
+      const created = this.#workspace.createDetachedWorktree({
+        baseCommit: this.#baseCommit,
+        runId: this.#runId,
+        label: `gate-probe-${draftTask.taskId}-${Date.now()}`,
+      });
+      probeWorktree = created.worktreePath;
+      const setup = project.setup;
+      if (setup) {
+        const cacheKey = computeSetupCacheKey(probeWorktree, setup.argv);
+        const restored = this.#setupCache.restore(this.#workspace.repoHash, cacheKey, probeWorktree);
+        if (!restored.restored) {
+          const setupResult = await runArgv(setup.argv, {
+            cwd: probeWorktree,
+            env: scrubEnv(process.env),
+            timeoutMs: (setup.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
+            ...(this.#signal ? { signal: this.#signal } : {}),
+          });
+          if (setupResult.spawnError !== undefined || setupResult.timedOut || setupResult.exitCode !== 0) {
+            return degrade("unproven", `门禁 probe 的 setup 失败: ${setupResult.spawnError ?? setupResult.exitCode}`);
+          }
+          try {
+            this.#setupCache.save(this.#workspace.repoHash, cacheKey, probeWorktree, setup.argv);
+          } catch {
+            // best effort
+          }
+        }
+      }
+      const runSpecs = async (phase: "baseline" | "reference") => {
+        for (const spec of specMetas) {
+          const cwd = path.resolve(probeWorktree!, spec.cwd ?? ".");
+          const root = path.resolve(probeWorktree!);
+          if (cwd !== root && !cwd.startsWith(`${root}${path.sep}`)) {
+            return { ok: false, detail: `门禁 ${spec.id} cwd 越界` };
+          }
+          const run = await runArgv(spec.argv, {
+            cwd,
+            env: scrubEnv(process.env),
+            timeoutMs: (spec.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
+            ...(this.#signal ? { signal: this.#signal } : {}),
+          });
+          const evaluation = phase === "baseline" ? evaluateRedRun(run, spec.redSignature) : evaluateGreenRun(run);
+          if (!evaluation.ok) {
+            return { ok: false, detail: `门禁 ${spec.id} ${phase} 未通过: ${evaluation.detail ?? "unknown"}` };
+          }
+        }
+        return { ok: true };
+      };
+      const allGateFiles = [...gateFileContents.entries()].map(([filePath, content]) => ({ path: filePath, content }));
+      const restoreGate = writeOverlayFiles(probeWorktree, allGateFiles);
+      let restoreRef: (() => void) | undefined;
+      try {
+        const baseline = await runSpecs("baseline");
+        if (!baseline.ok) return degrade("unproven", baseline.detail ?? "baseline red probe failed");
+        restoreRef = writeOverlayFiles(
+          probeWorktree,
+          draft.referenceFiles.map((file) => ({ path: safeRelativePath(file.path), content: file.content })),
+        );
+        const reference = await runSpecs("reference");
+        if (!reference.ok) return degrade("unproven", reference.detail ?? "reference green probe failed");
+      } finally {
+        restoreRef?.();
+        restoreGate();
+      }
+    } catch (error) {
+      return degrade("unproven", `门禁 probe 执行异常: ${errorMessage(error)}`);
+    } finally {
+      if (probeWorktree) {
+        try {
+          this.#workspace.removeWorktree(probeWorktree);
+        } catch {
+          // best effort
+        }
+      }
+    }
+    const model = this.#options.config.models.testAuthor;
+    const independenceTier: "T0" | "T1" = model === this.#options.workerModel ? "T0" : "T1";
+    const createdAt = nowIso();
+    const body = {
+      id: gateId,
+      taskId: draftTask.taskId,
+      version: 1 as const,
+      profile: "red_green" as const,
+      specs: specMetas,
+      gateDir,
+      files: gateFilesMeta,
+      referenceFiles: referenceFilesMeta,
+      independenceTier,
+      authorSessionId: draft.authorSessionId ?? "test_author_external",
+      probeResult: { baselineRed: true, referenceGreen: true, signatureMatched: true },
+      createdAt,
+    };
+    const gate: GateRevision = { ...body, digest: sha256Digest(body) };
+    return {
+      gate,
+      events: [
+        {
+          runId: this.#runId,
+          type: "gate.probed",
+          payload: {
+            taskId: draftTask.taskId,
+            gateId,
+            success: true,
+            independenceTier,
+            specCount: specMetas.length,
+            hiddenCount: specMetas.filter((spec) => spec.visibility === "hidden").length,
+            baselineRed: true,
+            referenceGreen: true,
+          },
+          createdAt,
+        },
+      ],
+    };
+  }
+
   async #handlePlanSubmit(draft: PlanDraft): Promise<ToolExecutionResult> {
     if (this.#taskState.size > 0) {
       return { content: "本合同已冻结，不能重复提交计划。", isError: true };
@@ -1132,7 +1386,50 @@ class ConvoySession {
     let reproSpec: ReproSpec | undefined;
     let reproDegraded: ReproDegraded | undefined;
     let reproEvents: NewEvent[] = [];
-    if (requestedLevel !== "l0" && (draftTask.repro || requestedLevel === "l1" || requestedLevel === "l2")) {
+    let gateRevision: GateRevision | undefined;
+    let gateDegraded: GateDegraded | undefined;
+    let gateEvents: NewEvent[] = [];
+    if (requestedLevel === "l2") {
+      const preliminary = freezeContract({
+        id: `contract_${this.#runShort}_${draftTask.taskId}_v1`,
+        runId: this.#runId,
+        taskId: draftTask.taskId,
+        version: 1,
+        title: draftTask.title,
+        goal: draftTask.goal,
+        taskType: draftTask.taskType,
+        baseCommit: this.#baseCommit,
+        inputs: {
+          brief: draftTask.brief,
+          ...(draftTask.files && draftTask.files.length > 0 ? { files: draftTask.files } : {}),
+          ...(draftTask.acceptanceClauses && draftTask.acceptanceClauses.length > 0
+            ? { acceptanceClauses: draftTask.acceptanceClauses }
+            : {}),
+        },
+        scope: { allowedPaths: draftTask.allowedPaths, mustNotEdit: baseMustNotEdit },
+        verification: { commands: draftTask.verificationCommands },
+        worker: { kind: workerKind },
+        ...(permissions ? { permissions } : {}),
+        budget: { maxSteps: this.#options.config.limits.maxSteps.worker },
+        createdAt: nowIso(),
+      });
+      const prepared = await this.#prepareL2Gates(draftTask, project, preliminary);
+      gateRevision = prepared.gate;
+      gateDegraded = prepared.degraded;
+      gateEvents = prepared.events;
+      if (!gateRevision && draftTask.repro) {
+        let frozenFiles: ReproFile[];
+        try {
+          frozenFiles = freezeReproFiles(draftTask.repro.files);
+        } catch (error) {
+          return { content: `repro.files 非法：${errorMessage(error)}`, isError: true };
+        }
+        const fallback = await this.#prepareReproBaseline(draftTask, frozenFiles);
+        reproSpec = fallback.spec;
+        if (fallback.degraded) reproDegraded = fallback.degraded;
+        reproEvents = fallback.events;
+      }
+    } else if (requestedLevel !== "l0" && (draftTask.repro || requestedLevel === "l1")) {
       if (!draftTask.repro) {
         const at = nowIso();
         reproDegraded = { reason: "no_repro", detail: "请求 L1 但计划没有提供 repro 提案" };
@@ -1158,7 +1455,11 @@ class ConvoySession {
       }
     }
     const mustNotEdit = [
-      ...new Set([...baseMustNotEdit, ...(reproSpec?.files.map((file) => file.path) ?? [])]),
+      ...new Set([
+        ...baseMustNotEdit,
+        ...(reproSpec?.files.map((file) => file.path) ?? []),
+        ...(gateRevision?.files.map((file) => file.path) ?? []),
+      ]),
     ];
     const now = nowIso();
     const contract = freezeContract({
@@ -1180,8 +1481,17 @@ class ConvoySession {
       scope: { allowedPaths: draftTask.allowedPaths, mustNotEdit },
       verification: {
         commands: draftTask.verificationCommands,
-        ...(reproSpec ? { level: "L1" as VerificationLevel, repro: reproSpec } : {}),
-        ...(reproDegraded ? { level: "L0" as VerificationLevel, reproDegraded } : {}),
+        ...(gateRevision
+          ? { level: "L2" as VerificationLevel }
+          : reproSpec
+            ? { level: "L1" as VerificationLevel }
+            : reproDegraded || gateDegraded
+              ? { level: "L0" as VerificationLevel }
+              : {}),
+        ...(reproSpec ? { repro: reproSpec } : {}),
+        ...(reproDegraded ? { reproDegraded } : {}),
+        ...(gateRevision ? { gates: gateRevision } : {}),
+        ...(gateDegraded ? { gateDegraded } : {}),
       },
       worker: { kind: workerKind },
       ...(permissions ? { permissions } : {}),
@@ -1199,6 +1509,7 @@ class ConvoySession {
     this.#run.status = "awaiting_plan_approval";
     this.#ledger.withTransaction(() => {
       this.#commit([
+        ...gateEvents,
         ...reproEvents,
         {
           runId: this.#runId,

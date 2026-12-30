@@ -105,6 +105,83 @@ export const reproVerificationSchema = z.object({
 });
 export type ReproVerification = z.infer<typeof reproVerificationSchema>;
 
+export const gateFileMetaSchema = z.object({
+  path: z.string().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  content: z.string().optional().describe("仅 public 门禁可携带公开内容；hidden 门禁不写入合同"),
+});
+export type GateFileMeta = z.infer<typeof gateFileMetaSchema>;
+
+export const gateSpecSchema = z.object({
+  id: z.string().min(1),
+  kind: z.literal("test"),
+  visibility: z.enum(["public", "hidden"]),
+  argv: z.array(z.string().min(1)).min(1),
+  cwd: z.string().min(1).optional(),
+  timeoutSec: z.number().int().positive().optional(),
+  expectedBefore: z.literal("fail"),
+  expectedAfter: z.literal("pass"),
+  redSignature: reproRedSignatureSchema.optional(),
+  contractClause: z.string().min(1),
+  derivation: z.string().min(1),
+  files: z.array(gateFileMetaSchema),
+});
+export type GateSpec = z.infer<typeof gateSpecSchema>;
+
+export const gateProbeResultSchema = z.object({
+  baselineRed: z.boolean(),
+  referenceGreen: z.boolean(),
+  signatureMatched: z.boolean(),
+  notes: z.string().optional(),
+});
+export type GateProbeResult = z.infer<typeof gateProbeResultSchema>;
+
+export const gateRevisionSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().min(1),
+  version: z.literal(1),
+  profile: z.literal("red_green"),
+  specs: z.array(gateSpecSchema).min(1),
+  gateDir: z.string().min(1),
+  files: z.array(gateFileMetaSchema),
+  referenceFiles: z.array(gateFileMetaSchema),
+  independenceTier: z.enum(["T0", "T1"]),
+  authorSessionId: z.string().min(1),
+  probeResult: gateProbeResultSchema,
+  digest: digestSchema,
+  createdAt: isoDateTimeSchema,
+});
+export type GateRevision = z.infer<typeof gateRevisionSchema>;
+
+export const gateDegradedSchema = z.object({
+  reason: z.enum(["test_author_failed", "unproven", "no_hidden_gate", "no_reference", "invalid_gate"]),
+  detail: z.string().optional(),
+});
+export type GateDegraded = z.infer<typeof gateDegradedSchema>;
+
+export const gateSpecVerificationSchema = z.object({
+  id: z.string().min(1),
+  visibility: z.enum(["public", "hidden"]),
+  argv: z.array(z.string().min(1)).min(1),
+  passed: z.boolean(),
+  exitCode: z.number().int().nullable(),
+  timedOut: z.boolean(),
+  durationMs: z.number().nonnegative(),
+  logRef: artifactRefSchema.optional(),
+  stdoutTail: z.string().optional(),
+  stderrTail: z.string().optional(),
+});
+export type GateSpecVerification = z.infer<typeof gateSpecVerificationSchema>;
+
+export const gateVerificationSchema = z.object({
+  gateId: z.string().min(1),
+  independenceTier: z.enum(["T0", "T1"]),
+  baselineRed: z.boolean(),
+  referenceGreen: z.boolean(),
+  specs: z.array(gateSpecVerificationSchema),
+});
+export type GateVerification = z.infer<typeof gateVerificationSchema>;
+
 // ---------------------------------------------------------------------------
 // PlanDraft / PlanTaskDraft
 // ---------------------------------------------------------------------------
@@ -176,6 +253,8 @@ export const taskContractSchema = z.object({
     level: verificationLevelSchema.optional(),
     repro: reproSpecSchema.optional(),
     reproDegraded: reproDegradedSchema.optional(),
+    gates: gateRevisionSchema.optional(),
+    gateDegraded: gateDegradedSchema.optional(),
   }),
   worker: z.object({
     kind: concreteWorkerKindSchema,
@@ -301,6 +380,7 @@ export const verificationRecordSchema = z.object({
   verdict: verificationVerdictSchema,
   level: verificationLevelSchema.optional(),
   repro: reproVerificationSchema.optional(),
+  gate: gateVerificationSchema.optional(),
   integrityViolations: z.array(z.string()).optional(),
   startedAt: isoDateTimeSchema,
   endedAt: isoDateTimeSchema,
@@ -519,6 +599,7 @@ export const EVENT_TYPES = [
   "repro.baseline",
   "repro.degraded",
   "repro.finished",
+  "gate.probed",
 ] as const;
 
 export const eventTypeSchema = z.enum(EVENT_TYPES);

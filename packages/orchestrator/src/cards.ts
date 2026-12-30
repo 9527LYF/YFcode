@@ -39,7 +39,15 @@ export function renderPlanCard(input: PlanCardInput): string {
   const level = input.contract.verification.level ?? "L0";
   const repro = input.contract.verification.repro;
   const degraded = input.contract.verification.reproDegraded;
-  const verificationLevelText = repro
+  const gates = input.contract.verification.gates;
+  const gateDegraded = input.contract.verification.gateDegraded;
+  const verificationLevelText = gates
+    ? `L2（gate ${gates.id} · 公开 ${gates.specs.filter((spec) => spec.visibility === "public").length} / 隐藏 ${
+        gates.specs.filter((spec) => spec.visibility === "hidden").length
+      } 门禁 · 基线红/参考绿探针通过 · 独立性 ${gates.independenceTier}）`
+    : gateDegraded
+      ? `L0（L2 门禁降级：${gateDegraded.reason}${gateDegraded.detail ? ` — ${shorten(gateDegraded.detail, 80)}` : ""}）`
+      : repro
     ? `${level}（repro: ${repro.argv.join(" ")}；基线红 exit ${repro.baseline.exitCode ?? "null"}，${repro.baseline.attempts} 次确认）`
     : degraded
       ? `L0（repro 降级：${degraded.reason}${degraded.detail ? ` — ${shorten(degraded.detail, 80)}` : ""}）`
