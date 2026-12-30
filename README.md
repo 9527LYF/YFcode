@@ -36,6 +36,7 @@
 | `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同，Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（`native` 或 `codex`）；`--model <id>` 覆盖 Driver 模型 |
 | `yf runs` | 列出本仓库的 Runs | — |
 | `yf runs show <runId>` | 查看某个 Run 的状态、证据与事件时间线 | — |
+| `yf resume <runId>` | 从持久化 FlightState 恢复未完成的 Run（处理待确认 PlanCard/ResultCard，并以中立简报启动全新 Driver 会话） | `--model <id>` 在轮次边界换脑继续驾驶（省略则沿用原模型） |
 
 示例：
 
@@ -46,6 +47,7 @@ pnpm yf solo
 pnpm yf run "修某个测试" --worker native
 pnpm yf runs
 pnpm yf runs show <runId>
+pnpm yf resume <runId> --model deepseek-v4.1-flash-fast
 ```
 
 > 说明：模型调用走 OpenAI 兼容的 `ModelGateway`，默认 provider 为 OpenCode Go（默认模型 `deepseek-v4.1-flash`）；需要设置环境变量 `OPENCODE_API_KEY`，或在 `~/.yf/config.yaml` 的 `provider.openai-compatible.apiKey` 中填写（见 `packages/core/src/config.ts`）。未实现的命令/特性不在本文档承诺范围内。

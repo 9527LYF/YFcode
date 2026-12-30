@@ -439,6 +439,7 @@ export interface FlightState {
   phase: 'planning' | 'awaiting_plan_approval' | 'ready' | 'working' | 'verifying'
        | 'result_ready' | 'merging' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   brain: { seat: 'driver'; model: string }        // 当前驾驶模型；模型无关数据
+  driverSessions?: Array<{ sessionId: string; model: string; startedAt: string }>  // 本 Run 历任 Driver 会话（原会话 JSONL 只读归档）
   plan?: { summary: string; tasks: Array<{ taskId: string; title: string; goal: string }> }
   contracts: TaskContract[]
   attempts: Array<{ attemptId: string; taskId: string; status: Attempt['status']; workerKind: string; evidenceId?: string; branch?: string; worktreePath?: string }>
@@ -446,7 +447,7 @@ export interface FlightState {
   openQuestions: Array<{ id: string; question: string; options?: string[]; answer?: string }>
   pending:
     | null
-    | { type: 'plan_approval'; taskId?: string }
+    | { type: 'plan_approval'; taskId?: string; draft?: PlanDraft; contract?: TaskContract }  // 持久化草案，恢复时可直接重绘 PlanCard
     | { type: 'merge_decision'; attemptId: string; evidenceId: string }
   nextAction?: string
   updatedAt: string
@@ -462,6 +463,12 @@ export interface FlightState {
   4. 新 Driver 会话以全新上下文启动，系统提示 + **FlightState 简报**（角色规则、目标、阶段、已冻结合同、尝试与证据摘要、最近用户/Driver 决策、`nextAction`、未决问题）作为首条上下文；不灌旧 transcript；
   5. 从下一个需要模型的动作继续（例如已确认计划后，提示词写"合同已冻结，请调用 task_dispatch"）。
 - **演示**：`yf run "..." --model deepseek-v4.1-flash` 走到计划确认/结果卡后退出；`yf resume <runId> --model <另一个 Go 套餐模型 id>` 完成剩余步骤，`yf runs show <runId>` 能看到 `brain.switched` 事件与两个会话记录。
+
+**M5 落地口径（已实现）**：
+- 恢复入口 `runConvoyResume` / `yf resume <runId> [--model <id>]`：先 `reconcileInterrupted`（活跃 Run/Attempt → interrupted，关联任务置 error，写 nextAction），再由 `ConvoySession.resume` 从 `runs.flight_json` 校验并重建状态（`taskState` 由 `flight.contracts` 重建）。
+- 待确认卡片由 CLI/回调直接依据 FlightState 处理：`pending=plan_approval` 重绘 PlanCard 并走同一 `#applyPlanDecision`；`pending=merge_decision` 重绘 ResultCard 并走同一决策逻辑（merge/override/rework/abandon/save 均无需旧模型会话）。需要 Driver 继续时才懒创建全新会话。
+- 新 Driver 会话的首条用户消息是 `buildFlightBriefing` 生成的中立 `【YFcode FlightState 简报】`（目标、阶段、合同、尝试与证据摘要、最近决策、未决问题、nextAction、本次恢复的待处理事项），**不加载旧会话 transcript**；旧会话 JSONL 保持只读归档。
+- `--model` 与当前 `flight.brain.model` 不同时：更新 `brain.model` / `runs.driver_model`，记录唯一一次 `brain.switched` 事件与决策；实际需要模型回合时再创建新的 Driver 会话（`driver.session_started`，`resumed:true`）。模型相同时不产生 `brain.switched`，沿用原模型新开会话。
 
 ---
 

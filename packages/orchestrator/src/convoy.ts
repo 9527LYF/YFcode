@@ -2,6 +2,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   freezeContract,
+  flightStateSchema,
   newId,
   planDraftSchema,
   shortId,
@@ -22,6 +23,7 @@ import {
 import {
   ArtifactStore,
   ensureYfDirs,
+  formatValidationIssues,
   Ledger,
   RuntimeError,
   SessionLog,
@@ -47,6 +49,7 @@ import {
 } from "@yfcode/engine";
 import { GitWorkspace, runArgv, scrubEnv, type CollectSubmissionResult } from "@yfcode/workspace";
 import { CodexWorkerRunner } from "@yfcode/adapter-codex";
+import { buildFlightBriefing } from "./briefing.js";
 import { renderPlanCard, renderResultCard } from "./cards.js";
 import { buildDriverSystemPrompt } from "./prompts.js";
 import { buildWorkerFailureEvidence, verifyAttempt } from "./verifier.js";
@@ -193,6 +196,7 @@ export function reconcileInterrupted(ledger: Ledger): number {
           createdAt: now,
         },
       ];
+      const tasks = ledger.listTasksByRun(run.id);
       for (const attempt of ledger.listAttemptsByRun(run.id)) {
         if (!ACTIVE_ATTEMPT_STATUSES.has(attempt.status)) continue;
         ledger.upsertAttempt({ ...attempt, status: "interrupted", updatedAt: now });
@@ -204,10 +208,34 @@ export function reconcileInterrupted(ledger: Ledger): number {
         });
         const flightAttempt = flight?.attempts.find((item) => item.attemptId === attempt.id);
         if (flightAttempt) flightAttempt.status = "interrupted";
+        const taskRow = tasks.find((task) => {
+          if (!task.contractJson) return false;
+          try {
+            return (JSON.parse(task.contractJson) as TaskContract).taskId === attempt.taskId;
+          } catch {
+            return false;
+          }
+        });
+        if (taskRow && (taskRow.status === "working" || taskRow.status === "verifying")) {
+          const from = taskRow.status;
+          taskRow.status = "error";
+          taskRow.updatedAt = now;
+          ledger.upsertTask(taskRow);
+          events.push({
+            runId: run.id,
+            type: "state.changed",
+            payload: { entity: "task", id: taskRow.id, from, to: "error", reason: "attempt_interrupted" },
+            createdAt: now,
+          });
+        }
       }
       if (flight) {
         flight.phase = "interrupted";
         flight.updatedAt = now;
+        flight.nextAction =
+          flight.contracts.length > 0
+            ? "上一次运行在派单/验证期间被中断：请检查已有合同与尝试（被中断的尝试标记为 interrupted），可调用 task_dispatch 为同一合同创建新尝试，或向用户说明。"
+            : "上一次运行在规划阶段被中断：请重新只读调研仓库并调用 plan_submit 提交计划。";
       }
       ledger.upsertRun({
         ...run,
@@ -280,8 +308,9 @@ class ConvoySession {
   #baseCommit = "";
   #run!: RunRow;
   #flight!: FlightState;
-  #driverLog!: SessionLog;
-  #driverLoop!: AgentLoop;
+  #driverLog?: SessionLog;
+  #driverLoop?: AgentLoop;
+  #driverSessionId?: string;
 
   constructor(options: RunConvoyOptions, ledger: Ledger, artifacts: ArtifactStore) {
     this.#options = options;
@@ -342,51 +371,231 @@ class ConvoySession {
       baseCommit: this.#baseCommit,
       phase: "planning",
       brain: { seat: "driver", model: options.driverModel },
+      driverSessions: [],
       contracts: [],
       attempts: [],
       decisions: [],
       openQuestions: [],
       pending: null,
+      nextAction: "只读调研仓库并调用 plan_submit 提交恰好一个任务的计划",
       updatedAt: now,
     };
-    this.#driverLog = SessionLog.forSession(options.paths.sessionsDir, newId("session"), options.redactor);
-    this.#driverLog.append("session.started", {
-      mode: "driver",
-      runId: this.#runId,
-      model: options.driverModel,
-      goal: options.goal,
-      repoRoot,
-    });
+    const driverSessionId = this.#createDriverSession(options.driverModel);
     this.#ledger.withTransaction(() => {
       this.#commit([
         {
           runId: this.#runId,
           type: "run.created",
-          payload: { goal: options.goal, repoRoot, baseCommit: this.#baseCommit, driverModel: options.driverModel },
+          payload: { goal: options.goal, repoRoot, baseCommit: this.#baseCommit, driverModel: options.driverModel, driverSessionId },
+          createdAt: now,
+        },
+        {
+          runId: this.#runId,
+          type: "driver.session_started",
+          payload: { sessionId: driverSessionId, model: options.driverModel, resumed: false },
           createdAt: now,
         },
       ]);
     });
+    try {
+      return await this.#mainLoop(options.goal);
+    } finally {
+      this.#driverLog?.append("session.closed", { status: this.#run.status });
+    }
+  }
+
+  /** Resumes an existing Run from its FlightState (pending plan, pending result card, ready/planning, or interrupted). */
+  async resume(runId: string, resumeModel?: string): Promise<ConvoyResult> {
+    const options = this.#options;
+    const run = this.#ledger.getRun(runId);
+    if (!run) throw new RuntimeError(`未找到 Run: ${runId}`, { hint: "用 yf runs 查看已有 Run。" });
+    if (!run.flightJson) throw new RuntimeError(`Run ${runId} 缺少 FlightState，无法恢复。`);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(run.flightJson) as unknown;
+    } catch (error) {
+      throw new RuntimeError(`Run ${runId} 的 FlightState 不是合法 JSON：${errorMessage(error)}`);
+    }
+    const parsed = flightStateSchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      throw new RuntimeError(`Run ${runId} 的 FlightState 校验失败：${formatValidationIssues(parsed.error.issues)}`);
+    }
+    if (run.status === "completed" || run.status === "cancelled" || run.status === "failed") {
+      throw new UsageError(`Run ${runId} 已处于终态（${run.status}），无需恢复。`, {
+        hint: "可用 yf runs show <runId> 查看记录。",
+      });
+    }
+    this.#runId = run.id;
+    this.#runShort = shortId(run.id);
+    this.#run = run;
+    this.#flight = parsed.data;
+    this.#baseCommit = run.baseCommit;
+    this.#workspace = new GitWorkspace({
+      repoRoot: run.repoRoot,
+      worktreesDir: options.paths.worktreesDir,
+      guardDir: path.join(options.paths.home, "git-guard"),
+    });
+    for (const contract of this.#flight.contracts) {
+      this.#taskState.set(contract.taskId, { rowId: `task_${this.#runShort}_${contract.taskId}`, contract });
+    }
+    try {
+      return await this.#resumeFlow(resumeModel);
+    } finally {
+      this.#driverLog?.append("session.closed", { status: this.#run.status });
+    }
+  }
+
+  /** Records a user-requested brain swap at the resume boundary (before any new Driver turn). */
+  #switchBrainIfRequested(resumeModel?: string): void {
+    const requested = resumeModel?.trim();
+    if (!requested || requested.length === 0) return;
+    const previousModel = this.#flight.brain.model;
+    if (requested === previousModel) return;
+    const previousSessionId = this.#flight.driverSessions?.at(-1)?.sessionId ?? null;
+    const at = nowIso();
+    this.#flight.brain.model = requested;
+    this.#run.driverModel = requested;
+    this.#flight.decisions.push({ at, by: "user", type: "brain.switched", detail: `${previousModel} → ${requested}` });
+    this.#ledger.withTransaction(() => {
+      this.#commit([
+        {
+          runId: this.#runId,
+          type: "brain.switched",
+          payload: { from: previousModel, to: requested, fromSessionId: previousSessionId },
+          createdAt: at,
+        },
+      ]);
+    });
+  }
+
+  /** Creates a fresh Driver session using flight.brain.model (old session JSONL stays read-only). */
+  #startResumedDriver(reason: string): void {
+    const model = this.#flight.brain.model;
+    const previousSessionId = this.#flight.driverSessions?.at(-1)?.sessionId ?? null;
+    const at = nowIso();
+    const newSessionId = this.#createDriverSession(model);
+    const events: NewEvent[] = [
+      {
+        runId: this.#runId,
+        type: "driver.session_started",
+        payload: { sessionId: newSessionId, model, resumed: true, reason, fromSessionId: previousSessionId },
+        createdAt: at,
+      },
+    ];
+    this.#ledger.withTransaction(() => {
+      this.#commit(events);
+    });
+  }
+
+  #briefing(extraNote?: string): string {
+    return buildFlightBriefing({
+      flight: this.#flight,
+      run: this.#run,
+      tasks: this.#ledger.listTasksByRun(this.#runId),
+      attempts: this.#ledger.listAttemptsByRun(this.#runId),
+      ...(extraNote !== undefined ? { extraNote } : {}),
+    });
+  }
+
+  async #resumeFlow(resumeModel?: string): Promise<ConvoyResult> {
+    this.#switchBrainIfRequested(resumeModel);
+    const pending = this.#flight.pending;
+    if (pending?.type === "plan_approval") {
+      if (!pending.draft || !pending.contract) {
+        throw new RuntimeError("无法恢复待确认的计划：FlightState 缺少 draft/contract（可能由旧版本写入）。");
+      }
+      const draft = pending.draft;
+      const contract = pending.contract;
+      const cardText = renderPlanCard({
+        runId: this.#runId,
+        goal: this.#flight.goal,
+        driverModel: this.#flight.brain.model,
+        draft,
+        contract,
+        projectConfig: this.#options.projectConfig,
+      });
+      const decision = await this.#options.callbacks.confirmPlan({
+        runId: this.#runId,
+        goal: this.#flight.goal,
+        cardText,
+        draft,
+        contract,
+      });
+      const toolMessage = this.#applyPlanDecision(draft, contract, decision);
+      this.#startResumedDriver("resume_pending_plan");
+      const extraNote = decision.approved
+        ? `用户刚刚在恢复会话中确认了计划：${toolMessage}`
+        : `用户刚刚在恢复会话中拒绝了计划：${toolMessage}`;
+      return await this.#mainLoop(this.#briefing(extraNote));
+    }
+    if (pending?.type === "merge_decision") {
+      const outcome = await this.#processPendingMergeDecision();
+      if (outcome.stop) return this.#result(outcome.exitCode);
+      this.#startResumedDriver("resume_after_rework");
+      return await this.#mainLoop(this.#briefing(outcome.nextInput));
+    }
+    // No pending card: resume from planning / ready / interrupted with a fresh Driver session carrying the FlightState briefing.
+    if (this.#run.status === "interrupted") {
+      const fromStatus = this.#run.status;
+      const phase: FlightPhase = this.#flight.contracts.length > 0 ? "ready" : "planning";
+      this.#flight.phase = phase;
+      this.#run.status = phase;
+      this.#flight.decisions.push({ at: nowIso(), by: "driver", type: "run.resumed", detail: `从 interrupted 恢复为 ${phase}` });
+      this.#ledger.withTransaction(() => {
+        this.#commit([
+          {
+            runId: this.#runId,
+            type: "state.changed",
+            payload: { entity: "run", from: fromStatus, to: phase, reason: "resume_interrupted" },
+            createdAt: nowIso(),
+          },
+        ]);
+      });
+    } else if (this.#flight.phase === "interrupted") {
+      this.#flight.phase = this.#run.status === "ready" ? "ready" : "planning";
+      this.#flight.decisions.push({ at: nowIso(), by: "driver", type: "run.resumed", detail: `恢复为 ${this.#flight.phase}` });
+    }
+    this.#startResumedDriver("resume");
+    return await this.#mainLoop(this.#briefing());
+  }
+
+  /** Creates a fresh Driver session (initial, resumed, or brain-switched). The old session JSONL stays read-only. */
+  #createDriverSession(model: string): string {
+    const options = this.#options;
+    const repoRoot = path.resolve(options.repoRoot);
+    const sessionId = newId("session");
+    const log = SessionLog.forSession(options.paths.sessionsDir, sessionId, options.redactor);
+    const resumed = (this.#flight.driverSessions?.length ?? 0) > 0;
+    log.append("session.started", {
+      mode: "driver",
+      runId: this.#runId,
+      model,
+      goal: options.goal,
+      repoRoot,
+      resumed,
+    });
+    this.#flight.driverSessions = [
+      ...(this.#flight.driverSessions ?? []),
+      { sessionId, model, startedAt: nowIso() },
+    ];
     const driverObserver = options.observerFor?.("driver");
+    this.#driverLog = log;
+    this.#driverSessionId = sessionId;
     this.#driverLoop = new AgentLoop({
-      gateway: options.gatewayFor("driver", options.driverModel),
-      model: options.driverModel,
+      gateway: options.gatewayFor("driver", model),
+      model,
       systemPrompt: buildDriverSystemPrompt({ repoRoot, projectConfig: options.projectConfig }),
       tools: this.#buildDriverTools(),
       policy: new ToolPolicy({ workspaceRoot: repoRoot }),
       workingDir: repoRoot,
       workspaceRoot: repoRoot,
       ...(options.approver ? { approver: options.approver } : {}),
-      sessionLog: this.#driverLog,
+      sessionLog: log,
       artifacts: this.#artifacts,
       ...(driverObserver ? { observer: driverObserver } : {}),
       maxSteps: options.config.limits.maxSteps.driver,
     });
-    try {
-      return await this.#mainLoop();
-    } finally {
-      this.#driverLog.append("session.closed", { status: this.#run.status });
-    }
+    return sessionId;
   }
 
   /** Updates flight state, run phase projection, and appends events (+flight.updated) atomically. */
@@ -541,7 +750,8 @@ class ConvoySession {
       tasks: [{ taskId: draftTask.taskId, title: draftTask.title, goal: draftTask.goal }],
     };
     this.#flight.phase = "awaiting_plan_approval";
-    this.#flight.pending = { type: "plan_approval", taskId: draftTask.taskId };
+    this.#flight.pending = { type: "plan_approval", taskId: draftTask.taskId, draft, contract };
+    this.#flight.nextAction = "等待用户确认计划";
     this.#run.status = "awaiting_plan_approval";
     this.#ledger.withTransaction(() => {
       this.#commit([
@@ -558,7 +768,7 @@ class ConvoySession {
     const cardText = renderPlanCard({
       runId: this.#runId,
       goal: this.#options.goal,
-      driverModel: this.#options.driverModel,
+      driverModel: this.#flight.brain.model,
       draft,
       contract,
       projectConfig: project,
@@ -571,6 +781,13 @@ class ConvoySession {
       contract,
     });
 
+    return { content: this.#applyPlanDecision(draft, contract, decision) };
+  }
+
+  /** Applies an approve/reject decision to the pending plan draft & contract, persisting flight state and ledger events. */
+  #applyPlanDecision(draft: PlanDraft, contract: TaskContract, decision: { approved: boolean; reason?: string }): string {
+    const draftTask = draft.tasks[0]!;
+    const now = nowIso();
     if (decision.approved) {
       const taskRowId = `task_${this.#runShort}_${draftTask.taskId}`;
       this.#taskState.set(draftTask.taskId, { rowId: taskRowId, contract });
@@ -581,14 +798,15 @@ class ConvoySession {
         goal: draftTask.goal,
         contractJson: JSON.stringify(contract),
         status: "contracted",
-        createdAt: now,
+        createdAt: contract.createdAt,
         updatedAt: now,
       };
-      const approvedAt = nowIso();
+      const approvedAt = now;
       this.#flight.contracts.push(contract);
       this.#flight.pending = null;
       this.#flight.phase = "ready";
       this.#flight.decisions.push({ at: approvedAt, by: "user", type: "plan.approved", detail: `${draftTask.taskId} 合同冻结` });
+      this.#flight.nextAction = `用户已确认计划并冻结合同 ${contract.id}（taskId="${draftTask.taskId}"）；请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`;
       this.#run.status = "ready";
       this.#ledger.withTransaction(() => {
         this.#ledger.upsertTask(taskRow);
@@ -602,9 +820,7 @@ class ConvoySession {
           { runId: this.#runId, type: "state.changed", payload: { entity: "run", from: "awaiting_plan_approval", to: "ready" }, createdAt: approvedAt },
         ]);
       });
-      return {
-        content: `计划已由用户确认，合同已冻结：${contract.id}（taskId="${draftTask.taskId}"，Worker=${contract.worker.kind}）。下一步请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`,
-      };
+      return `计划已由用户确认，合同已冻结：${contract.id}（taskId="${draftTask.taskId}"，Worker=${contract.worker.kind}）。下一步请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`;
     }
 
     const rejectedAt = nowIso();
@@ -612,13 +828,14 @@ class ConvoySession {
     this.#flight.pending = null;
     this.#flight.phase = "planning";
     this.#flight.decisions.push({ at: rejectedAt, by: "user", type: "plan.rejected", detail: reason });
+    this.#flight.nextAction = "根据用户的拒绝原因修改计划并重新调用 plan_submit";
     this.#run.status = "planning";
     this.#ledger.withTransaction(() => {
       this.#commit([
         { runId: this.#runId, type: "state.changed", payload: { entity: "run", from: "awaiting_plan_approval", to: "planning", reason }, createdAt: rejectedAt },
       ]);
     });
-    return { content: `用户拒绝了计划，原因：${reason}。请根据反馈修改计划后重新调用 plan_submit。` };
+    return `用户拒绝了计划，原因：${reason}。请根据反馈修改计划后重新调用 plan_submit。`;
   }
 
   #handleEvidenceRead(args: { attemptId: string }): ToolExecutionResult {
@@ -690,6 +907,7 @@ class ConvoySession {
     this.#flight.pending = null;
     this.#flight.phase = "working";
     this.#flight.decisions.push({ at: createdAt, by: "driver", type: "task.dispatched", detail: `${contract.taskId} → ${attemptId}（${contract.worker.kind}）` });
+    this.#flight.nextAction = "等待 Worker 完成并验证";
     this.#run.status = "working";
     this.#ledger.withTransaction(() => {
       this.#ledger.upsertTask(taskRow);
@@ -911,6 +1129,7 @@ class ConvoySession {
     this.#flight.pending = { type: "merge_decision", attemptId, evidenceId: evidence.id };
     this.#flight.phase = "result_ready";
     this.#flight.decisions.push({ at: settledAt, by: "driver", type: "task.settled", detail: `${contract.taskId}/${attemptId} → ${evidence.verdict}` });
+    this.#flight.nextAction = "等待用户对 ResultCard 做出合并/打回/放弃决定";
     this.#run.status = "result_ready";
     this.#ledger.withTransaction(() => {
       this.#ledger.upsertTask(taskRow);
@@ -955,10 +1174,10 @@ class ConvoySession {
     return { content: describeEvidenceForDriver(contract, attemptId, evidence) };
   }
 
-  async #mainLoop(): Promise<ConvoyResult> {
-    let nextInput = this.#options.goal;
+  async #mainLoop(initialInput: string): Promise<ConvoyResult> {
+    let nextInput = initialInput;
     while (true) {
-      const turn = await this.#driverLoop.runTurn(nextInput);
+      const turn = await this.#driverLoop!.runTurn(nextInput);
       nextInput = "";
       if (turn.status === "error") {
         this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: `driver_error: ${turn.error ?? "未知错误"}` });
@@ -969,150 +1188,11 @@ class ConvoySession {
         return this.#result(1);
       }
 
-      const pending = this.#flight.pending;
-      if (pending && pending.type === "merge_decision") {
-        const attemptRow = this.#ledger.getAttempt(pending.attemptId);
-        let evidence: EvidenceBundle | undefined;
-        if (attemptRow?.evidenceJson) {
-          try {
-            evidence = JSON.parse(attemptRow.evidenceJson) as EvidenceBundle;
-          } catch {
-            evidence = undefined;
-          }
-        }
-        const entry = [...this.#taskState.values()].find((item) => item.contract.taskId === evidence?.taskId);
-        if (!attemptRow || !evidence || !entry) {
-          this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: "missing_evidence_for_pending_decision" });
-          return this.#result(1);
-        }
-        const contract = entry.contract;
-        const cardText = renderResultCard({ runId: this.#runId, contract, attemptId: attemptRow.id, evidence });
-        const decision = await this.#options.callbacks.decideResult({
-          runId: this.#runId,
-          taskId: contract.taskId,
-          contract,
-          attemptId: attemptRow.id,
-          evidence,
-          cardText,
-          verdict: evidence.verdict,
-        });
-
-        if (decision.action === "save") {
-          return this.#result(0);
-        }
-        if (decision.action === "abandon") {
-          const at = nowIso();
-          this.#flight.pending = null;
-          this.#flight.phase = "cancelled";
-          this.#flight.decisions.push({ at, by: "user", type: "decision.abandoned", detail: decision.reason ?? "" });
-          this.#run.status = "cancelled";
-          this.#ledger.withTransaction(() => {
-            this.#commit([
-              { runId: this.#runId, type: "decision.abandoned", payload: { attemptId: attemptRow.id, taskId: contract.taskId, reason: decision.reason ?? "" }, createdAt: at },
-            ]);
-          });
-          return this.#result(0);
-        }
-        if (decision.action === "merge" || decision.action === "merge_override") {
-          if (decision.action === "merge" && evidence.verdict !== "verified") {
-            throw new UsageError(`只有 verified 的结果才能直接合并（当前 verdict=${evidence.verdict}）。`);
-          }
-          if (decision.action === "merge_override" && evidence.verdict !== "needs_review") {
-            throw new UsageError(`merge_override 只适用于 needs_review 的结果（当前 verdict=${evidence.verdict}）。`);
-          }
-          const merge = this.#workspace.mergeAttemptIntoIntegration({
-            runId: this.#runId,
-            baseCommit: this.#baseCommit,
-            branch: attemptRow.branch ?? evidence.branch,
-            attemptId: attemptRow.id,
-          });
-          const at = nowIso();
-          if (!merge.ok) {
-            this.#flight.decisions.push({ at, by: "user", type: "merge.failed", detail: merge.message });
-            this.#ledger.withTransaction(() => {
-              this.#commit([
-                {
-                  runId: this.#runId,
-                  type: "merge.failed",
-                  payload: { attemptId: attemptRow.id, taskId: contract.taskId, conflict: merge.conflict, message: merge.message.slice(0, 2000) },
-                  createdAt: at,
-                },
-              ]);
-            });
-            return this.#result(1);
-          }
-          const taskRow = this.#ledger.getTask(entry.rowId);
-          if (taskRow) {
-            taskRow.status = "merged";
-            taskRow.updatedAt = at;
-          }
-          this.#flight.pending = null;
-          this.#flight.phase = "completed";
-          const decisionType = decision.action === "merge_override" ? "decision.override" : "decision.accepted";
-          this.#flight.decisions.push({ at, by: "user", type: decisionType, detail: `attempt ${attemptRow.id} merged into ${merge.integrationBranch}` });
-          this.#run.status = "completed";
-          const events: NewEvent[] = [];
-          if (decision.action === "merge_override") {
-            events.push({
-              runId: this.#runId,
-              type: "decision.override",
-              payload: { attemptId: attemptRow.id, taskId: contract.taskId, verdict: evidence.verdict, reason: decision.reason ?? "" },
-              createdAt: at,
-            });
-          }
-          events.push(
-            {
-              runId: this.#runId,
-              type: "decision.accepted",
-              payload: { attemptId: attemptRow.id, taskId: contract.taskId, override: decision.action === "merge_override", integrationBranch: merge.integrationBranch, mergeCommit: merge.mergeCommit ?? null },
-              createdAt: at,
-            },
-            {
-              runId: this.#runId,
-              type: "merge.completed",
-              payload: {
-                attemptId: attemptRow.id,
-                branch: attemptRow.branch,
-                integrationBranch: merge.integrationBranch,
-                integrationWorktreePath: merge.integrationWorktreePath,
-                mergeCommit: merge.mergeCommit ?? null,
-              },
-              createdAt: at,
-            },
-          );
-          this.#ledger.withTransaction(() => {
-            if (taskRow) this.#ledger.upsertTask(taskRow);
-            this.#commit(events);
-          });
-          return this.#result(0);
-        }
-        if (decision.action === "rework") {
-          const reason = decision.reason?.trim() || "未说明原因";
-          const at = nowIso();
-          const taskRow = this.#ledger.getTask(entry.rowId);
-          if (taskRow) {
-            taskRow.status = "rejected";
-            taskRow.updatedAt = at;
-          }
-          this.#flight.pending = null;
-          this.#flight.phase = "working";
-          this.#flight.decisions.push({ at, by: "user", type: "decision.rework", detail: reason });
-          this.#run.status = "working";
-          this.#ledger.withTransaction(() => {
-            if (taskRow) this.#ledger.upsertTask(taskRow);
-            this.#commit([
-              {
-                runId: this.#runId,
-                type: "decision.rework",
-                payload: { attemptId: attemptRow.id, taskId: contract.taskId, reason },
-                createdAt: at,
-              },
-            ]);
-          });
-          nextInput = `用户打回了尝试 ${attemptRow.id} 的交付（任务 ${contract.taskId}），原因：${reason}。请查看已有证据后决定：可以调用 task_dispatch(taskId="${contract.taskId}", feedback="...") 让 Worker 按反馈重做（会创建新的尝试），或向用户说明你的建议。`;
-          continue;
-        }
-        throw new UsageError(`未知的结果决策动作: ${String(decision.action)}`);
+      if (this.#flight.pending?.type === "merge_decision") {
+        const outcome = await this.#processPendingMergeDecision();
+        if (outcome.stop) return this.#result(outcome.exitCode);
+        nextInput = outcome.nextInput;
+        continue;
       }
 
       if (this.#run.status === "completed" || this.#run.status === "cancelled") break;
@@ -1130,6 +1210,164 @@ class ConvoySession {
     }
     return this.#result(0);
   }
+
+  /**
+   * Presents the pending ResultCard decision and applies the user's choice.
+   * stop=true → run is finished/saved/failed; stop=false → a Driver turn is needed with `nextInput` (rework).
+   */
+  async #processPendingMergeDecision(): Promise<{ stop: true; exitCode: number } | { stop: false; nextInput: string }> {
+    const pending = this.#flight.pending;
+    if (!pending || pending.type !== "merge_decision") {
+      throw new RuntimeError("当前没有待处理的 ResultCard 决策。");
+    }
+    const attemptRow = this.#ledger.getAttempt(pending.attemptId);
+    let evidence: EvidenceBundle | undefined;
+    if (attemptRow?.evidenceJson) {
+      try {
+        evidence = JSON.parse(attemptRow.evidenceJson) as EvidenceBundle;
+      } catch {
+        evidence = undefined;
+      }
+    }
+    const entry = [...this.#taskState.values()].find((item) => item.contract.taskId === evidence?.taskId);
+    if (!attemptRow || !evidence || !entry) {
+      this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: "missing_evidence_for_pending_decision" });
+      return { stop: true, exitCode: 1 };
+    }
+    const contract = entry.contract;
+    const cardText = renderResultCard({ runId: this.#runId, contract, attemptId: attemptRow.id, evidence });
+    const decision = await this.#options.callbacks.decideResult({
+      runId: this.#runId,
+      taskId: contract.taskId,
+      contract,
+      attemptId: attemptRow.id,
+      evidence,
+      cardText,
+      verdict: evidence.verdict,
+    });
+
+    if (decision.action === "save") {
+      return { stop: true, exitCode: 0 };
+    }
+    if (decision.action === "abandon") {
+      const at = nowIso();
+      this.#flight.pending = null;
+      this.#flight.phase = "cancelled";
+      delete this.#flight.nextAction;
+      this.#flight.decisions.push({ at, by: "user", type: "decision.abandoned", detail: decision.reason ?? "" });
+      this.#run.status = "cancelled";
+      this.#ledger.withTransaction(() => {
+        this.#commit([
+          { runId: this.#runId, type: "decision.abandoned", payload: { attemptId: attemptRow.id, taskId: contract.taskId, reason: decision.reason ?? "" }, createdAt: at },
+        ]);
+      });
+      return { stop: true, exitCode: 0 };
+    }
+    if (decision.action === "merge" || decision.action === "merge_override") {
+      if (decision.action === "merge" && evidence.verdict !== "verified") {
+        throw new UsageError(`只有 verified 的结果才能直接合并（当前 verdict=${evidence.verdict}）。`);
+      }
+      if (decision.action === "merge_override" && evidence.verdict !== "needs_review") {
+        throw new UsageError(`merge_override 只适用于 needs_review 的结果（当前 verdict=${evidence.verdict}）。`);
+      }
+      const merge = this.#workspace.mergeAttemptIntoIntegration({
+        runId: this.#runId,
+        baseCommit: this.#baseCommit,
+        branch: attemptRow.branch ?? evidence.branch,
+        attemptId: attemptRow.id,
+      });
+      const at = nowIso();
+      if (!merge.ok) {
+        this.#flight.decisions.push({ at, by: "user", type: "merge.failed", detail: merge.message });
+        this.#ledger.withTransaction(() => {
+          this.#commit([
+            {
+              runId: this.#runId,
+              type: "merge.failed",
+              payload: { attemptId: attemptRow.id, taskId: contract.taskId, conflict: merge.conflict, message: merge.message.slice(0, 2000) },
+              createdAt: at,
+            },
+          ]);
+        });
+        return { stop: true, exitCode: 1 };
+      }
+      const taskRow = this.#ledger.getTask(entry.rowId);
+      if (taskRow) {
+        taskRow.status = "merged";
+        taskRow.updatedAt = at;
+      }
+      this.#flight.pending = null;
+      this.#flight.phase = "completed";
+      delete this.#flight.nextAction;
+      const decisionType = decision.action === "merge_override" ? "decision.override" : "decision.accepted";
+      this.#flight.decisions.push({ at, by: "user", type: decisionType, detail: `attempt ${attemptRow.id} merged into ${merge.integrationBranch}` });
+      this.#run.status = "completed";
+      const events: NewEvent[] = [];
+      if (decision.action === "merge_override") {
+        events.push({
+          runId: this.#runId,
+          type: "decision.override",
+          payload: { attemptId: attemptRow.id, taskId: contract.taskId, verdict: evidence.verdict, reason: decision.reason ?? "" },
+          createdAt: at,
+        });
+      }
+      events.push(
+        {
+          runId: this.#runId,
+          type: "decision.accepted",
+          payload: { attemptId: attemptRow.id, taskId: contract.taskId, override: decision.action === "merge_override", integrationBranch: merge.integrationBranch, mergeCommit: merge.mergeCommit ?? null },
+          createdAt: at,
+        },
+        {
+          runId: this.#runId,
+          type: "merge.completed",
+          payload: {
+            attemptId: attemptRow.id,
+            branch: attemptRow.branch,
+            integrationBranch: merge.integrationBranch,
+            integrationWorktreePath: merge.integrationWorktreePath,
+            mergeCommit: merge.mergeCommit ?? null,
+          },
+          createdAt: at,
+        },
+      );
+      this.#ledger.withTransaction(() => {
+        if (taskRow) this.#ledger.upsertTask(taskRow);
+        this.#commit(events);
+      });
+      return { stop: true, exitCode: 0 };
+    }
+    if (decision.action === "rework") {
+      const reason = decision.reason?.trim() || "未说明原因";
+      const at = nowIso();
+      const taskRow = this.#ledger.getTask(entry.rowId);
+      if (taskRow) {
+        taskRow.status = "rejected";
+        taskRow.updatedAt = at;
+      }
+      this.#flight.pending = null;
+      this.#flight.phase = "working";
+      this.#flight.decisions.push({ at, by: "user", type: "decision.rework", detail: reason });
+      this.#flight.nextAction = `用户打回了尝试 ${attemptRow.id}（任务 ${contract.taskId}），原因：${reason}；请调用 task_dispatch(taskId="${contract.taskId}", feedback="...") 让 Worker 按反馈重做，或向用户说明建议。`;
+      this.#run.status = "working";
+      this.#ledger.withTransaction(() => {
+        if (taskRow) this.#ledger.upsertTask(taskRow);
+        this.#commit([
+          {
+            runId: this.#runId,
+            type: "decision.rework",
+            payload: { attemptId: attemptRow.id, taskId: contract.taskId, reason },
+            createdAt: at,
+          },
+        ]);
+      });
+      return {
+        stop: false,
+        nextInput: `用户打回了尝试 ${attemptRow.id} 的交付（任务 ${contract.taskId}），原因：${reason}。请查看已有证据后决定：可以调用 task_dispatch(taskId="${contract.taskId}", feedback="...") 让 Worker 按反馈重做（会创建新的尝试），或向用户说明你的建议。`,
+      };
+    }
+    throw new UsageError(`未知的结果决策动作: ${String(decision.action)}`);
+  }
 }
 
 /** Runs a complete convoy session (driver -> plan -> native/extra worker -> verification -> evidence -> user decision). */
@@ -1140,6 +1378,73 @@ export async function runConvoy(options: RunConvoyOptions): Promise<ConvoyResult
   try {
     const session = new ConvoySession(options, ledger, artifacts);
     return await session.run();
+  } finally {
+    ledger.close();
+  }
+}
+
+export interface ResumeConvoyOptions {
+  runId: string;
+  /** `--model`: switch the Driver brain at this resume boundary. Omitted → keep flight.brain.model. */
+  resumeModel?: string;
+  paths: YfPaths;
+  config: YfConfig;
+  projectConfig: ProjectConfig;
+  workerModel: string;
+  workerOverride?: ConcreteWorkerKind;
+  gatewayFor: (role: "driver" | "worker", model: string) => ModelGateway;
+  approver?: Approver;
+  redactor: Redactor;
+  callbacks: ConvoyCallbacks;
+  observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
+  codexCommand?: string;
+  extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
+}
+
+/**
+ * Resumes an existing run from its persisted FlightState. Handles pending PlanCard / ResultCard directly
+ * (without needing the old model session), starts a brand-new Driver session with a FlightState briefing,
+ * and optionally swaps the Driver brain to `resumeModel`.
+ */
+export async function runConvoyResume(options: ResumeConvoyOptions): Promise<ConvoyResult> {
+  ensureYfDirs(options.paths);
+  const ledger = new Ledger(options.paths.dbFile);
+  const artifacts = new ArtifactStore(options.paths.artifactsDir, options.redactor);
+  try {
+    reconcileInterrupted(ledger);
+    const run = ledger.getRun(options.runId);
+    if (!run) throw new RuntimeError(`未找到 Run: ${options.runId}`, { hint: "用 yf runs 查看已有 Run。" });
+    if (run.status === "completed" || run.status === "cancelled" || run.status === "failed") {
+      throw new UsageError(`Run ${run.id} 已处于终态（${run.status}），无需恢复。`, { hint: "可运行 yf runs show <runId> 查看记录。" });
+    }
+    let currentModel = run.driverModel ?? "unknown";
+    if (run.flightJson) {
+      try {
+        const parsed = flightStateSchema.safeParse(JSON.parse(run.flightJson) as unknown);
+        if (parsed.success) currentModel = parsed.data.brain.model;
+      } catch {
+        // The session itself will report a precise validation error.
+      }
+    }
+    const sessionOptions: RunConvoyOptions = {
+      repoRoot: run.repoRoot,
+      goal: run.goal,
+      paths: options.paths,
+      config: options.config,
+      projectConfig: options.projectConfig,
+      driverModel: currentModel,
+      workerModel: options.workerModel,
+      ...(options.workerOverride ? { workerOverride: options.workerOverride } : {}),
+      gatewayFor: options.gatewayFor,
+      ...(options.approver ? { approver: options.approver } : {}),
+      redactor: options.redactor,
+      callbacks: options.callbacks,
+      ...(options.observerFor ? { observerFor: options.observerFor } : {}),
+      ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
+    };
+    const session = new ConvoySession(sessionOptions, ledger, artifacts);
+    return await session.resume(options.runId, options.resumeModel);
   } finally {
     ledger.close();
   }

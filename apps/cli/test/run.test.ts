@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeError } from "@yfcode/core";
 import { runConvoyCommand } from "../src/commands/run.js";
+import { runResumeCommand } from "../src/commands/resume.js";
 import { runRunsList, runRunsShow } from "../src/commands/runs.js";
 import type { LinePrompter } from "../src/terminal.js";
 import {
@@ -303,5 +304,91 @@ describe("yf run / yf runs (CLI layer)", () => {
       if (previousLog === undefined) delete process.env.FAKE_CODEX_LOG;
       else process.env.FAKE_CODEX_LOG = previousLog;
     }
+  });
+
+  it("yf resume --model: resumes a saved run at the ResultCard boundary, swaps brains, reworks as attempt 2 and records both Driver sessions", async () => {
+    const fixture = repo();
+    const wrongFix = toolCallEvents("w1", "edit_file", {
+      path: "src/calc.js",
+      oldString: "exports.add = (a, b) => a - b;",
+      newString: "exports.add = (a, b) => a * b;",
+    });
+    const driverA = new ScriptedGateway([
+      planSubmitCall(planDraft()),
+      dispatchCall("T1", undefined, "a1"),
+      textEvents("第一次交付未通过，等待用户决定。"),
+    ]);
+    const workerA = new ScriptedGateway([wrongFix, textEvents("改成了乘法。")]);
+    const outA = collector();
+    const first = await runConvoyCommand({
+      cwd: fixture.repo,
+      goal: "修复 add 函数，让测试通过",
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      prompter: new ScriptedPrompter(["y", "s"]),
+      gatewayFor: (role) => (role === "driver" ? driverA : workerA),
+      write: outA.write,
+      printError: outA.printError,
+    });
+    expect(first.exitCode).toBe(0);
+    expect(first.runId).toBeTruthy();
+    const runId = first.runId!;
+    expect(outA.text).toContain("REJECTED");
+    expect(outA.text).toContain("result_ready");
+
+    const requestedModels: Array<{ role: string; model: string }> = [];
+    const driverB = new ScriptedGateway([
+      dispatchCall("T1", "请把实现改成加法 a + b", "b1"),
+      textEvents("已按反馈重做并验证通过。"),
+    ]);
+    const workerB = new ScriptedGateway([fixCalcToolCall("w2"), textEvents("已改成加法。")]);
+    const outB = collector();
+    const prompterB = new ScriptedPrompter(["r", "请把乘法改成加法 a + b", "m"]);
+    const resumed = await runResumeCommand({
+      runId,
+      model: "deepseek-v4.1-flash-fast",
+      cwd: fixture.repo,
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      prompter: prompterB,
+      gatewayFor: (role, model) => {
+        requestedModels.push({ role, model });
+        return role === "driver" ? driverB : workerB;
+      },
+      write: outB.write,
+      printError: outB.printError,
+    });
+    expect(resumed.exitCode).toBe(0);
+    expect(resumed.runId).toBe(runId);
+    expect(outB.errors).toEqual([]);
+    expect(outB.text).toContain(`YFcode Resume · Run ${runId}`);
+    expect(outB.text).toContain("REJECTED");
+    expect(outB.text).toContain("VERIFIED");
+    expect(outB.text).toContain(`Run ${runId} 已完成`);
+    // Brain swap reached the gateway with the requested model.
+    expect(requestedModels).toContainEqual({ role: "driver", model: "deepseek-v4.1-flash-fast" });
+    expect(driverB.requests).toHaveLength(2);
+    expect(driverB.requests[0]!.messages).toHaveLength(2);
+    const briefing = JSON.stringify(driverB.requests[0]!.messages[1]);
+    expect(briefing).toContain("FlightState 简报");
+    expect(briefing).toContain("请把乘法改成加法 a + b");
+    expect(briefing).toContain("本次恢复的待处理事项");
+    expect(briefing).not.toContain("第一次交付未通过，等待用户决定。");
+    expect(prompterB.prompts.some((prompt) => prompt.includes("[r]打回并说明"))).toBe(true);
+    expect(prompterB.prompts.some((prompt) => prompt.includes("[m]合并"))).toBe(true);
+    expect(readFileSync(path.join(fixture.repo, "src", "calc.js"), "utf8")).toBe("exports.add = (a, b) => a - b;\n");
+
+    const showOut = collector();
+    runRunsShow(runId, { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: showOut.write });
+    expect(showOut.text).toContain("状态: completed");
+    expect(showOut.text).toContain("brain.switched");
+    expect(showOut.text).toContain("driver.session_started");
+    expect(showOut.text).toContain("Driver 会话:");
+    expect(showOut.text).toContain("deepseek-v4.1-flash");
+    expect(showOut.text).toContain("deepseek-v4.1-flash-fast");
+    expect(showOut.text).toContain("decision.rework");
+    expect(showOut.text).toContain("merge.completed");
   });
 });

@@ -98,6 +98,8 @@
 
 ## M5 · 招牌：FlightState 与换脑续驾（D12–D13）
 
+> 状态：**已完成（2026-12-30）**。T5.1–T5.6 全部完成；9 个编排器恢复/换脑测试 + 1 个 CLI `yf resume --model` 测试 + 真实双模型 smoke（DeepSeek V4.1 Flash → MiniMax M3.1 Flash，两个 Driver 会话与 `brain.switched` 可在 `yf runs show` 查看）见 `docs/devlog.md` 的 M5 条目。
+
 目标：把"可换脑续驾 + 驾驶员不碰代码"做成真实可演示的产品能力。
 
 - [ ] **T5.1 FlightState 落地**：按 §12 定义持久化到 `runs.flight_json` 并随每次迁移同事务写事件；`yf runs show` 显示当前 brain/phase/pending；`brain.switched` 事件。

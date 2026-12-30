@@ -286,6 +286,9 @@ export const flightPendingSchema = z.union([
   z.object({
     type: z.literal("plan_approval"),
     taskId: z.string().min(1).optional(),
+    /** Frozen-preview plan draft kept so a resumed Driver CLI can re-render the PlanCard without the old session. */
+    draft: planDraftSchema.optional(),
+    contract: taskContractSchema.optional(),
   }),
   z.object({
     type: z.literal("merge_decision"),
@@ -306,6 +309,16 @@ export const flightStateSchema = z.object({
     seat: z.literal("driver"),
     model: z.string().min(1),
   }),
+  /** Every Driver session that has driven this run (initial + resumed / brain-switched sessions). */
+  driverSessions: z
+    .array(
+      z.object({
+        sessionId: z.string().min(1),
+        model: z.string().min(1),
+        startedAt: isoDateTimeSchema,
+      }),
+    )
+    .optional(),
   plan: z
     .object({
       summary: z.string(),
@@ -338,6 +351,7 @@ export const EVENT_TYPES = [
   "state.changed",
   "flight.updated",
   "brain.switched",
+  "driver.session_started",
   "plan.proposed",
   "contract.frozen",
   "attempt.created",

@@ -135,3 +135,39 @@ $ pnpm yf init --yes
   4. Codex 自带的 Windows `workspace-write` 沙箱允许工作区内 `file_change` / `command_execution`，但拦截本地回环网络（`gateway.test.ts` 绑 `127.0.0.1` 报 `EACCES`）以及部分进程树/临时目录清理（`EPERM`），导致 Codex Worker 在沙箱内自跑 `pnpm test` 出现 9 个环境性失败；它如实汇报了失败。验证器在沙箱外独立重跑全部通过，说明"Worker 自述不是证据、证据门禁为准"的设计价值；后续 Codex 任务若依赖本地回环测试需知悉该沙箱限制。
   5. 观察：Codex 产出的 `.gitattributes` 内容完整且全部 LF；CLI 中 Codex 事件会显示为 `command_execution`/`file_change` 工具行（已截断过长命令，避免刷屏）。
 - 失败/越界路径：由 fake codex 集成测试覆盖（越界改动 → needs_review；非 0 退出 → error；超时 → 杀进程树并 error；缺失 CLI → error；exit-0 带 error/turn.failed → failed）；未再消耗真实 Codex 额度跑失败任务。
+
+## M5 · 招牌：FlightState 与换脑续驾（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/contracts`：`FlightState` 增加 `driverSessions?`（历任 Driver 会话 id/模型/开始时间）；`pending.plan_approval` 持久化 `draft?` 与 `contract?` 以便恢复时直接重绘 PlanCard；`EVENT_TYPES` 增加 `driver.session_started`。
+- `@yfcode/orchestrator`：
+  - `ConvoySession` 重构为可按新 Run 或恢复 Run 两种入口运行：`run()` 启动全新 Driver 会话并记录 `driver.session_started`；`resume(runId, resumeModel?)` 从 `runs.flight_json` 用 `flightStateSchema` 校验重建 `taskState`/workspace，并按状态分流：
+    - `pending=plan_approval`：直接重绘 PlanCard、回调确认/拒绝、走同一 `#applyPlanDecision`；之后启动新 Driver 会话执行/修订计划；
+    - `pending=merge_decision`：直接重绘 ResultCard 并走同一决策逻辑；用户选合并/放弃/保存时**无需任何模型调用**即可完成，选打回时才创建新 Driver 会话带着打回原因继续派单；
+    - `interrupted`/`ready`/`planning`：`reconcileInterrupted` 已把崩溃残留的活跃 Run/Attempt 标 interrupted、关联任务置 error 并写 nextAction；恢复时回到 `ready`/`planning` 并启动新 Driver 会话；
+    - 终态 Run 拒绝恢复（UsageError）。
+  - `--model` 换脑：`#switchBrainIfRequested` 在恢复边界更新 `flight.brain.model` 与 `runs.driver_model`，写恰好一次 `brain.switched` 事件（含 from/to/fromSessionId）及决策；模型不变不产生该事件。新 Driver 会话通过 `#createDriverSession` 新建独立 SessionLog（旧 JSONL 只读归档），`driverSessions` 记录两段会话。
+  - `buildFlightBriefing`（`packages/orchestrator/src/briefing.ts`）：从 FlightState + 账本投影生成模型无关的中立简报（目标、阶段、当前模型、冻结合同、尝试/证据摘要、最近决策、未决问题、nextAction、本次恢复待处理事项），作为新 Driver 会话的首条用户消息；不加载旧 transcript。所有阶段补齐 `nextAction`。
+  - 导出 `runConvoyResume(options)` 与 `resumeModel`；`renderRunShow` 显示 `Driver 会话: <id>(modelA) → <id>(modelB)`。
+- CLI：新增 `yf resume <runId> [--model <id>]`（`apps/cli/src/commands/resume.ts`），复用 PlanCard/ResultCard/审批/观察者交互与退出码语义；`--model` 可传任意已配置给 `gatewayFor` 的模型 id。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：27 个测试文件、183 通过 / 1 跳过（184）。
+- 新增 10 个用例（`packages/orchestrator/test/resume.test.ts` 9 个 + `apps/cli/test/run.test.ts` 1 个）：
+  1. 计划确认前换脑：种子 pending PlanCard + 旧会话文件，恢复时 CLI 直接重绘 PlanCard，确认后新 Driver B 会话只有 system + FlightState 简报（断言不含旧会话 `OLD_TRANSCRIPT_SHOULD_NOT_LEAK`），工具表仍只有 7 个只读/编排工具，恰好一次 `brain.switched`，旧会话文件字节不变，contract/attempt/evidence 完整且只派发一次；
+  2. 计划被拒后换脑：新 Driver B 简报含拒绝原因，重新 plan_submit 修订范围并完成；`plan.proposed` 2 次、`contract.frozen` 1 次；
+  3. 无 `--model` 恢复：新会话沿用原模型、不产生 `brain.switched`；
+  4. 结果卡待决策 + `--model` 直接合并：零次模型调用，证据 id/digest 保持不变，`brain.switched` 记录且无多余 Driver 会话；
+  5. 结果卡待决策 + `--model` 打回：新 Driver B 简报含被打回 attempt、证据 id、原因，带 feedback 重派为 attempt 2 并 verified 合并；证据 2 份、合同 1 份、旧证据不变；
+  6. 崩溃恢复：活跃 Run/Attempt 被标 interrupted、任务置 error，恢复后新 Driver 简报含 interrupted 尝试，重新派发新 attempt 并完成；
+  7. 终态 Run 拒绝恢复（UsageError）；
+  8. Driver 角色纯度回归：注入式目标 + 恶意 `write_file`/`edit_file`/`bash`/`read_file` 全部被拒（4 条 `tool.rejected`），工具表无写/执行工具，主检出与 README 内容不变；
+  9. `buildFlightBriefing` 内容单元测试；
+  10. CLI `yf resume --model` 全流程：首跑保存 result_ready，恢复时 `r` 打回并填写原因，Driver B 以新模型运行并重派，`m` 合并；`yf runs show` 输出 `brain.switched`、`driver.session_started`、两段 Driver 会话与两个模型。
+- **真实双模型 smoke（临时仓库 `yf-real-resume`，2026-12-30）**：
+  1. `node --import tsx apps/cli/src/index.ts --cwd <temp> run --worker native --model deepseek-v4.1-flash "修复 src/calc.js 中的 add 函数，使 node tests/calc.test.js 通过。"`：真实 Driver（deepseek-v4.1-flash）规划 → 用户 `y` → 原生 Worker 修复 `a - b`→`a + b`；对复合命令 `node tests/calc.test.js; echo ...` 输入 `s` 实测新审批行为（提示无法记入白名单，本次允许一次）→ 验证器独立运行测试 exit 0 → ResultCard verified（evidence_75cd7e98dca1，tokens 8351/471）→ 用户输入 `s` 保存退出，Run `run_05c534527941` 停在 `result_ready`。
+  2. `yf resume run_05c534527941 --model minimax-m3.1-flash`：CLI 从 FlightState 直接恢复待决策的 ResultCard（未调用旧模型）；用户输入 `r` 并填写原因"请给 src/calc.js 中的 add 函数补充一段简短的 JSDoc 注释说明参数与返回值，然后重新验证测试通过。" → 记录 `brain.switched: deepseek-v4.1-flash → minimax-m3.1-flash` 与 `decision.rework` → 全新 Driver B 会话（minimax-m3.1-flash）读取 FlightState 简报后调用 `evidence_read`/`repo_read`/`task_dispatch(feedback=…)` → 原生 Worker 添加 7 行 JSDoc 并保留加法实现 → 验证 `test` exit 0（199ms，范围检查通过）→ ResultCard verified（evidence_c005f0db4998，tokens 15168/686）→ 用户 `m` 合并到 `yf/integration/05c5`，Run 完成。
+  3. `yf runs show run_05c534527941` 实测输出：`FlightState: phase=completed · brain=minimax-m3.1-flash`；`Driver 会话: session_db61232901d1 (deepseek-v4.1-flash) → session_76f6f3a55495 (minimax-m3.1-flash)`；决策含 `brain.switched`、两次 `task.dispatched`/`task.settled`、`decision.rework`、`decision.accepted`；事件时间线含 `brain.switched`、`driver.session_started`（resumed=false 与 resumed=true 各一次）、attempt 1（+1 −1）与 attempt 2（+7 −1）两份证据。
+- 结论：招牌能力"可换脑续驾 + 驾驶员不碰代码"已由真实双模型跑通；账本可完整回放两个模型会话的交接。

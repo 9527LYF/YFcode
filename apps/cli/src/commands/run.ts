@@ -50,7 +50,7 @@ export interface RunCommandResult {
   runId?: string;
 }
 
-function createCliObserver(role: "driver" | "worker", write: (chunk: string) => void): AgentObserver {
+export function createCliObserver(role: "driver" | "worker", write: (chunk: string) => void): AgentObserver {
   const label = role === "driver" ? "Driver" : "Worker";
   let textOpen = false;
   return {
@@ -91,7 +91,7 @@ function createCliObserver(role: "driver" | "worker", write: (chunk: string) => 
   };
 }
 
-function defaultConfirmPlan(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["confirmPlan"] {
+export function defaultConfirmPlan(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["confirmPlan"] {
   return async (input) => {
     write(`\n${input.cardText}\n`);
     if (!prompter) {
@@ -108,7 +108,7 @@ function defaultConfirmPlan(prompter: LinePrompter | undefined, write: (chunk: s
   };
 }
 
-function defaultDecideResult(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["decideResult"] {
+export function defaultDecideResult(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["decideResult"] {
   return async (input): Promise<ResultDecision> => {
     write(`\n${input.cardText}\n`);
     if (!prompter) {
@@ -151,7 +151,7 @@ function defaultDecideResult(prompter: LinePrompter | undefined, write: (chunk: 
   };
 }
 
-function defaultAskUser(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["askUser"] {
+export function defaultAskUser(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["askUser"] {
   return async (input) => {
     write(`\n❓ ${input.question}${input.options && input.options.length > 0 ? `\n可选：${input.options.join(" / ")}` : ""}\n`);
     if (!prompter) return "（非交互环境无用户回答）";

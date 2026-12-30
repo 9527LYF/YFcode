@@ -147,6 +147,9 @@ export function renderRunShow(input: RunShowInput): string {
     lines.push(" FlightState: （缺失或无法解析）");
   } else {
     lines.push(` FlightState: phase=${flight.phase} · brain=${flight.brain.model} · pending=${flight.pending ? flight.pending.type : "null"}`);
+    if (flight.driverSessions && flight.driverSessions.length > 0) {
+      lines.push(` Driver 会话: ${flight.driverSessions.map((session) => `${session.sessionId} (${session.model})`).join(" → ")}`);
+    }
     if (flight.plan) lines.push(` 计划: ${shorten(flight.plan.summary, 120)}`);
     for (const contract of flight.contracts) {
       lines.push(

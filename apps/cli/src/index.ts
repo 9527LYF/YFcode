@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
 import { runConvoyCommand } from "./commands/run.js";
+import { runResumeCommand } from "./commands/resume.js";
 import { runRunsList, runRunsShow } from "./commands/runs.js";
 import { runSolo } from "./commands/solo.js";
 import { VERSION } from "./version.js";
@@ -75,6 +76,20 @@ export function createProgram(): Command {
     .action((runId: string, _options: unknown, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
       process.exitCode = runRunsShow(runId, { cwd: globals.cwd });
+    });
+
+  program
+    .command("resume <runId>")
+    .description("从 FlightState 恢复未完成的 Run；--model 可在轮次边界换脑继续驾驶")
+    .option("--model <id>", "换用另一个已配置模型继续驾驶（省略则沿用原模型）")
+    .action(async (runId: string, options: { model?: string }, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      const result = await runResumeCommand({
+        runId,
+        cwd: globals.cwd,
+        ...(options.model ? { model: options.model } : {}),
+      });
+      process.exitCode = result.exitCode;
     });
 
   return program;
