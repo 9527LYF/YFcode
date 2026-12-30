@@ -50,6 +50,7 @@ describe("loadConfig", () => {
     expect(config.models.driver).toBe(DEFAULT_MODEL);
     expect(config.models.worker).toBe(DEFAULT_MODEL);
     expect(config.worker.default).toBe("native");
+    expect(config.retry).toEqual({ maxAutoRetries: 1, fallbackToNative: true });
   });
 
   it("deep-merges a partial config over defaults", () => {
@@ -65,6 +66,9 @@ describe("loadConfig", () => {
         "limits:",
         "  maxSteps:",
         "    worker: 120",
+        "retry:",
+        "  maxAutoRetries: 2",
+        "  fallbackToNative: false",
       ].join("\n"),
       "utf8",
     );
@@ -75,6 +79,7 @@ describe("loadConfig", () => {
     expect(config.provider["openai-compatible"].baseUrl).toBe(DEFAULT_BASE_URL);
     expect(config.limits.maxSteps).toEqual({ driver: 40, worker: 120 });
     expect(config.limits.commandTimeoutSec).toBe(300);
+    expect(config.retry).toEqual({ maxAutoRetries: 2, fallbackToNative: false });
   });
 
   it("treats an empty file as defaults", () => {
@@ -98,6 +103,8 @@ describe("loadConfig", () => {
 
     writeFileSync(configFile, "limits:\n  maxSteps:\n    driver: 0\n", "utf8");
     expect(() => loadConfig({ paths: resolveYfPaths({ env: { YF_HOME: home } }) })).toThrow(/limits\.maxSteps\.driver/);
+    writeFileSync(configFile, "retry:\n  maxAutoRetries: -1\n", "utf8");
+    expect(() => loadConfig({ paths: resolveYfPaths({ env: { YF_HOME: home } }) })).toThrow(/retry\.maxAutoRetries/);
   });
 });
 

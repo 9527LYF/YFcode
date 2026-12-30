@@ -19,7 +19,7 @@ import {
 import { runConvoyResume, type ConvoyCallbacks } from "@yfcode/orchestrator";
 import { createInteractiveApprover } from "../approval.js";
 import { TerminalPrompter, type LinePrompter } from "../terminal.js";
-import { createCliObserver, defaultAskUser, defaultConfirmPlan, defaultDecideResult } from "./run.js";
+import { createCliObserver, defaultAskUser, defaultConfirmPlan, defaultDecideResult, formatRunMetrics } from "./run.js";
 
 export interface ResumeCommandOptions {
   runId: string;
@@ -107,6 +107,7 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
       signal: controller.signal,
     });
     write("\n");
+    for (const line of formatRunMetrics(result)) write(line);
     if (result.status === "completed") {
       const branch = `yf/integration/${shortId(result.runId)}`;
       write(`✓ Run ${result.runId} 已完成。\n`);

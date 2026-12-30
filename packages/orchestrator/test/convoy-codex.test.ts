@@ -116,6 +116,7 @@ describe("Convoy orchestration with Codex worker adapter (fake codex CLI)", () =
       driverScript: [planSubmitCall(codexPlan()), dispatchCall(), textEvents("Codex 的改动越界，需要人工复核。")],
       workerScript: [],
       codexCommand: fakeCodex,
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(result.evidence?.verdict).toBe("needs_review");
@@ -136,6 +137,7 @@ describe("Convoy orchestration with Codex worker adapter (fake codex CLI)", () =
       driverScript: [planSubmitCall(codexPlan()), dispatchCall(), textEvents("Codex 执行失败，未产生交付。")],
       workerScript: [],
       codexCommand: fakeCodex,
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(result.evidence?.verdict).toBe("error");
@@ -158,6 +160,7 @@ describe("Convoy orchestration with Codex worker adapter (fake codex CLI)", () =
       workerScript: [],
       codexCommand: fakeCodex,
       codexTimeoutSec: 1,
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(Date.now() - started).toBeLessThan(20_000);
@@ -173,6 +176,7 @@ describe("Convoy orchestration with Codex worker adapter (fake codex CLI)", () =
       driverScript: [planSubmitCall(codexPlan()), dispatchCall(), textEvents("Codex CLI 不可用。")],
       workerScript: [],
       codexCommand: "yf-missing-codex-xyz",
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(result.evidence?.verdict).toBe("error");

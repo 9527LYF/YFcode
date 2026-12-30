@@ -134,6 +134,20 @@ export interface RunConvoyOptions {
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
   /** When present, plan/result/approval decisions are made automatically inside this ceiling; outside it the run stops with needsYouReason. */
   unattended?: UnattendedOptions;
+  /** Optional active-time budget (wall minus human waits). */
+  budget?: { maxMinutes?: number };
+}
+
+export interface ConvoyUsage {
+  driver: { inputTokens: number; outputTokens: number };
+  worker: { inputTokens: number; outputTokens: number };
+  total: { inputTokens: number; outputTokens: number };
+}
+
+export interface ConvoyTiming {
+  wallMs: number;
+  humanWaitMs: number;
+  activeMs: number;
 }
 
 export interface ConvoyResult {
@@ -145,6 +159,9 @@ export interface ConvoyResult {
   exitCode: number;
   /** Set when unattended execution stopped because a human decision is required. */
   needsYouReason?: string;
+  usage: ConvoyUsage;
+  timing: ConvoyTiming;
+  budgetExceeded?: boolean;
 }
 
 const taskDispatchSchema = z.object({
@@ -346,6 +363,13 @@ class ConvoySession {
   readonly #setupCache: SetupCache;
   readonly #projectApprovalCommands: string[];
   readonly #unattendedApprover?: Approver;
+  readonly #humanApprover?: Approver;
+  readonly #startedAtMs = Date.now();
+  readonly #budgetMaxMinutes?: number;
+  readonly #autoRetriesUsed = new Map<string, number>();
+  #humanWaitMs = 0;
+  #budgetExceeded = false;
+  #usage = { driverInputTokens: 0, driverOutputTokens: 0, workerInputTokens: 0, workerOutputTokens: 0 };
 
   #workspace!: GitWorkspace;
   #runId = "";
@@ -365,6 +389,7 @@ class ConvoySession {
     this.#signal = options.signal ? AbortSignal.any([options.signal, this.#internalAbort.signal]) : this.#internalAbort.signal;
     this.#setupCache = new SetupCache(options.paths.setupCacheDir);
     this.#projectApprovalCommands = loadPolicyConfig(path.resolve(options.repoRoot)).approvals.commands;
+    this.#budgetMaxMinutes = options.budget?.maxMinutes;
     if (options.unattended) {
       const ceiling = options.unattended.policy;
       this.#unattendedApprover = async (request) => {
@@ -376,7 +401,11 @@ class ConvoySession {
         return "deny";
       };
     }
-    const workerApprover = this.#unattendedApprover ?? options.approver;
+    if (!options.unattended && options.approver) {
+      const innerApprover = options.approver;
+      this.#humanApprover = (request) => this.#measureHumanWait(() => innerApprover(request));
+    }
+    const workerApprover = this.#unattendedApprover ?? this.#humanApprover;
     const workerObserver = options.observerFor?.("worker");
     const nativeRunner = new NativeWorkerRunner({
       gateway: options.gatewayFor("worker", options.workerModel),
@@ -658,7 +687,7 @@ class ConvoySession {
       policy: new ToolPolicy({ workspaceRoot: repoRoot }),
       workingDir: repoRoot,
       workspaceRoot: repoRoot,
-      ...(options.approver ? { approver: options.approver } : {}),
+      ...(this.#humanApprover ? { approver: this.#humanApprover } : {}),
       sessionLog: log,
       artifacts: this.#artifacts,
       ...(driverObserver ? { observer: driverObserver } : {}),
@@ -671,6 +700,7 @@ class ConvoySession {
   #commit(events: NewEvent[] = []): void {
     const now = nowIso();
     this.#flight.updatedAt = now;
+    this.#syncFlightMetrics(now);
     this.#run.phase = this.#flight.phase;
     this.#run.flightJson = JSON.stringify(this.#flight);
     this.#run.updatedAt = now;
@@ -684,6 +714,96 @@ class ConvoySession {
         createdAt: now,
       },
     ]);
+  }
+
+  async #measureHumanWait<T>(fn: () => Promise<T>): Promise<T> {
+    const started = Date.now();
+    try {
+      return await fn();
+    } finally {
+      this.#humanWaitMs += Math.max(0, Date.now() - started);
+      if (this.#flight) this.#syncFlightMetrics(nowIso());
+    }
+  }
+
+  #activeMs(nowMs = Date.now()): number {
+    const wallMs = Math.max(0, nowMs - this.#startedAtMs);
+    const humanWaitMs = Math.min(wallMs, this.#humanWaitMs);
+    return Math.max(0, wallMs - humanWaitMs);
+  }
+
+  #timingSnapshot(): ConvoyTiming {
+    const nowMs = Date.now();
+    const wallMs = Math.max(0, nowMs - this.#startedAtMs);
+    const humanWaitMs = Math.min(wallMs, this.#humanWaitMs);
+    return { wallMs, humanWaitMs, activeMs: Math.max(0, wallMs - humanWaitMs) };
+  }
+
+  #usageSnapshot(): ConvoyUsage {
+    const driver = { inputTokens: this.#usage.driverInputTokens, outputTokens: this.#usage.driverOutputTokens };
+    const worker = { inputTokens: this.#usage.workerInputTokens, outputTokens: this.#usage.workerOutputTokens };
+    return {
+      driver,
+      worker,
+      total: {
+        inputTokens: driver.inputTokens + worker.inputTokens,
+        outputTokens: driver.outputTokens + worker.outputTokens,
+      },
+    };
+  }
+
+  #syncFlightMetrics(at = nowIso()): void {
+    this.#flight.usage = { ...this.#usage };
+    const timing = this.#timingSnapshot();
+    this.#flight.timing = timing;
+    void at;
+  }
+
+  #checkBudgetExceeded(): boolean {
+    if (this.#budgetMaxMinutes === undefined) return false;
+    if (this.#activeMs() > this.#budgetMaxMinutes * 60_000) {
+      this.#budgetExceeded = true;
+      return true;
+    }
+    return false;
+  }
+
+  #evidenceEvents(attemptId: string, evidence: EvidenceBundle, createdAt: string): NewEvent[] {
+    return [
+      {
+        runId: this.#runId,
+        type: "verify.finished",
+        payload: {
+          attemptId,
+          taskId: evidence.taskId,
+          verdict: evidence.verification.verdict,
+          evidenceVerdict: evidence.verdict,
+          commands: evidence.verification.commands.map((command) => ({
+            name: command.name,
+            argv: command.argv,
+            exitCode: command.exitCode,
+            timedOut: command.timedOut,
+            durationMs: command.durationMs,
+          })),
+          scopeCheck: evidence.verification.scopeCheck,
+          ...(evidence.verification.infraError ? { infraError: evidence.verification.infraError } : {}),
+        },
+        createdAt,
+      },
+      {
+        runId: this.#runId,
+        type: "evidence.created",
+        payload: {
+          evidenceId: evidence.id,
+          attemptId,
+          taskId: evidence.taskId,
+          verdict: evidence.verdict,
+          digest: evidence.digest,
+          changedFiles: evidence.changedFiles.length,
+        },
+        createdAt,
+      },
+    ];
   }
 
   #result(exitCode: number): ConvoyResult {
@@ -705,6 +825,9 @@ class ConvoySession {
       ...(evidence ? { evidence } : {}),
       exitCode,
       ...(this.#needsYouReason ? { needsYouReason: this.#needsYouReason } : {}),
+      usage: this.#usageSnapshot(),
+      timing: this.#timingSnapshot(),
+      ...(this.#budgetExceeded ? { budgetExceeded: true } : {}),
     };
   }
 
@@ -761,11 +884,13 @@ class ConvoySession {
             this.#markNeedsYou(`Driver 请求用户澄清：${input.question}`);
             return { content: "无人值守批次无法向用户提问，本条目已中止并等待人工处理（needs_you）。", isError: true };
           }
-          const answer = await this.#options.callbacks.askUser({
-            runId: this.#runId,
-            question: input.question,
-            ...(input.options ? { options: input.options } : {}),
-          });
+          const answer = await this.#measureHumanWait(() =>
+            this.#options.callbacks.askUser({
+              runId: this.#runId,
+              question: input.question,
+              ...(input.options ? { options: input.options } : {}),
+            }),
+          );
           return { content: `用户回答：${answer}` };
         },
       },
@@ -902,13 +1027,15 @@ class ConvoySession {
       }
       return { content: this.#applyPlanDecision(draft, contract, { approved: true }, "policy") };
     }
-    const decision = await this.#options.callbacks.confirmPlan({
-      runId: this.#runId,
-      goal: this.#options.goal,
-      cardText,
-      draft,
-      contract,
-    });
+    const decision = await this.#measureHumanWait(() =>
+      this.#options.callbacks.confirmPlan({
+        runId: this.#runId,
+        goal: this.#options.goal,
+        cardText,
+        draft,
+        contract,
+      }),
+    );
 
     return { content: this.#applyPlanDecision(draft, contract, decision) };
   }
@@ -1052,8 +1179,11 @@ class ConvoySession {
       return { content: `任务 ${args.taskId} 当前状态为 ${taskRow.status}，不能派发。`, isError: true };
     }
     const contract = taskRef.contract;
-    const runner = this.#runners[contract.worker.kind];
-    if (!runner) return { content: `Worker 类型 "${contract.worker.kind}" 尚未接入。`, isError: true };
+    let retriesUsed = this.#autoRetriesUsed.get(contract.taskId) ?? 0;
+    let workerKind: ConcreteWorkerKind = contract.worker.kind;
+    while (true) {
+    const runner = this.#runners[workerKind];
+    if (!runner) return { content: `Worker 类型 "${workerKind}" 尚未接入。`, isError: true };
 
     const attemptId = newId("attempt");
     const createdAt = nowIso();
@@ -1073,7 +1203,7 @@ class ConvoySession {
       id: attemptId,
       runId: this.#runId,
       taskId: contract.taskId,
-      workerKind: contract.worker.kind,
+      workerKind,
       status: "created",
       branch: worktree.branch,
       worktreePath: worktree.worktreePath,
@@ -1090,13 +1220,13 @@ class ConvoySession {
       attemptId,
       taskId: contract.taskId,
       status: "created",
-      workerKind: contract.worker.kind,
+      workerKind,
       branch: worktree.branch,
       worktreePath: worktree.worktreePath,
     });
     this.#flight.pending = null;
     this.#flight.phase = "working";
-    this.#flight.decisions.push({ at: createdAt, by: "driver", type: "task.dispatched", detail: `${contract.taskId} → ${attemptId}（${contract.worker.kind}）` });
+    this.#flight.decisions.push({ at: createdAt, by: "driver", type: "task.dispatched", detail: `${contract.taskId} → ${attemptId}（${workerKind}）` });
     this.#flight.nextAction = "等待 Worker 完成并验证";
     this.#run.status = "working";
     this.#ledger.withTransaction(() => {
@@ -1106,7 +1236,7 @@ class ConvoySession {
         {
           runId: this.#runId,
           type: "attempt.created",
-          payload: { attemptId, taskId: contract.taskId, workerKind: contract.worker.kind, branch: worktree.branch, worktreePath: worktree.worktreePath },
+          payload: { attemptId, taskId: contract.taskId, workerKind, branch: worktree.branch, worktreePath: worktree.worktreePath },
           createdAt,
         },
         { runId: this.#runId, type: "state.changed", payload: { entity: "run", from: previousRunStatus, to: "working" }, createdAt },
@@ -1239,6 +1369,7 @@ class ConvoySession {
         message: `Worker 未正常完成（${outcome.status}）：${outcome.error ?? outcome.summary}`,
         ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
         ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
+        workerKind,
       });
     } else {
       let collected: CollectSubmissionResult | undefined;
@@ -1246,7 +1377,7 @@ class ConvoySession {
         collected = this.#workspace.collectSubmission({
           contractId: contract.id,
           attemptId,
-          workerKind: contract.worker.kind,
+          workerKind,
           ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
           baseCommit: this.#baseCommit,
           branch: worktree.branch,
@@ -1269,6 +1400,7 @@ class ConvoySession {
           message: `收集 Worker 提交失败：${errorMessage(error)}`,
           ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
           ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
+          workerKind,
         });
       }
       if (collected) {
@@ -1329,6 +1461,7 @@ class ConvoySession {
             message: `验证器内部错误：${errorMessage(error)}`,
             ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
             ...(outcome.workerVersion ? { workerVersion: outcome.workerVersion } : {}),
+            workerKind,
           });
         }
       }
@@ -1344,7 +1477,71 @@ class ConvoySession {
         diffRef: emptyRef,
         changedFiles: [],
         message: "内部错误：未生成证据",
+        workerKind,
       });
+    }
+
+    this.#usage.workerInputTokens += evidence.cost.tokensIn ?? 0;
+    this.#usage.workerOutputTokens += evidence.cost.tokensOut ?? 0;
+    if (
+      evidence.verdict === "error" &&
+      retriesUsed < this.#options.config.retry.maxAutoRetries &&
+      !this.#signal.aborted &&
+      !this.#needsYouReason
+    ) {
+      const retryAt = nowIso();
+      const attemptStatus = evidence.verdict as AttemptStatus;
+      attemptRow.status = attemptStatus;
+      attemptRow.evidenceJson = JSON.stringify(evidence);
+      attemptRow.headCommit = evidence.headCommit;
+      attemptRow.updatedAt = retryAt;
+      if (outcome?.sessionId) attemptRow.sessionId = outcome.sessionId;
+      taskRow.status = evidence.verdict as TaskStatus;
+      taskRow.updatedAt = retryAt;
+      if (flightAttempt) {
+        flightAttempt.status = attemptStatus;
+        flightAttempt.evidenceId = evidence.id;
+      }
+      const nextWorker: ConcreteWorkerKind =
+        contract.worker.kind === "codex" && this.#options.config.retry.fallbackToNative ? "native" : workerKind;
+      const retryIndex = retriesUsed + 1;
+      this.#autoRetriesUsed.set(contract.taskId, retryIndex);
+      this.#flight.decisions.push({
+        at: retryAt,
+        by: "policy",
+        type: "decision.auto_retry",
+        detail: `${attemptId} ${evidence.verdict} → ${nextWorker}（第 ${retryIndex} 次自动重试）`,
+      });
+      this.#flight.pending = null;
+      this.#flight.phase = "working";
+      this.#flight.nextAction = "基础设施失败，自动重试 Worker";
+      this.#run.status = "working";
+      this.#ledger.withTransaction(() => {
+        this.#ledger.upsertTask(taskRow);
+        this.#ledger.upsertAttempt(attemptRow);
+        this.#commit([
+          ...this.#evidenceEvents(attemptId, evidence, retryAt),
+          {
+            runId: this.#runId,
+            type: "decision.auto_retry",
+            payload: {
+              taskId: contract.taskId,
+              contractId: contract.id,
+              failedAttemptId: attemptId,
+              failedEvidenceId: evidence.id,
+              failedVerdict: evidence.verdict,
+              nextWorker,
+              retryIndex,
+              maxAutoRetries: this.#options.config.retry.maxAutoRetries,
+              reason: evidence.verification.infraError ?? "error",
+            },
+            createdAt: retryAt,
+          },
+        ]);
+      });
+      retriesUsed = retryIndex;
+      workerKind = nextWorker;
+      continue;
     }
 
     const settledAt = nowIso();
@@ -1370,56 +1567,35 @@ class ConvoySession {
       this.#ledger.upsertTask(taskRow);
       this.#ledger.upsertAttempt(attemptRow);
       this.#commit([
-        {
-          runId: this.#runId,
-          type: "verify.finished",
-          payload: {
-            attemptId,
-            taskId: contract.taskId,
-            verdict: evidence.verification.verdict,
-            evidenceVerdict: evidence.verdict,
-            commands: evidence.verification.commands.map((command) => ({
-              name: command.name,
-              argv: command.argv,
-              exitCode: command.exitCode,
-              timedOut: command.timedOut,
-              durationMs: command.durationMs,
-            })),
-            scopeCheck: evidence.verification.scopeCheck,
-            ...(evidence.verification.infraError ? { infraError: evidence.verification.infraError } : {}),
-          },
-          createdAt: settledAt,
-        },
-        {
-          runId: this.#runId,
-          type: "evidence.created",
-          payload: {
-            evidenceId: evidence.id,
-            attemptId,
-            taskId: contract.taskId,
-            verdict: evidence.verdict,
-            digest: evidence.digest,
-            changedFiles: evidence.changedFiles.length,
-          },
-          createdAt: settledAt,
-        },
+        ...this.#evidenceEvents(attemptId, evidence, settledAt),
         { runId: this.#runId, type: "state.changed", payload: { entity: "run", to: "result_ready" }, createdAt: settledAt },
       ]);
     });
     return { content: describeEvidenceForDriver(contract, attemptId, evidence) };
+    }
   }
 
   async #mainLoop(initialInput: string): Promise<ConvoyResult> {
     let nextInput = initialInput;
     while (true) {
+      if (this.#checkBudgetExceeded()) {
+        this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: "budget_exceeded" });
+        return this.#result(1);
+      }
       const turn = await this.#driverLoop!.runTurn(nextInput, this.#signal ? { signal: this.#signal } : {});
       nextInput = "";
+      this.#usage.driverInputTokens += turn.usage.inputTokens;
+      this.#usage.driverOutputTokens += turn.usage.outputTokens;
       if (this.#needsYouReason) {
         this.#finishRun("cancelled", "cancelled", "state.changed", {
           entity: "run",
           to: "cancelled",
           reason: `needs_you: ${this.#needsYouReason}`,
         });
+        return this.#result(1);
+      }
+      if (this.#checkBudgetExceeded()) {
+        this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: "budget_exceeded" });
         return this.#result(1);
       }
       if (turn.status === "error") {
@@ -1496,15 +1672,17 @@ class ConvoySession {
       });
       return { stop: true, exitCode: 1 };
     }
-    const decision = await this.#options.callbacks.decideResult({
-      runId: this.#runId,
-      taskId: contract.taskId,
-      contract,
-      attemptId: attemptRow.id,
-      evidence,
-      cardText,
-      verdict: evidence.verdict,
-    });
+    const decision = await this.#measureHumanWait(() =>
+      this.#options.callbacks.decideResult({
+        runId: this.#runId,
+        taskId: contract.taskId,
+        contract,
+        attemptId: attemptRow.id,
+        evidence,
+        cardText,
+        verdict: evidence.verdict,
+      }),
+    );
 
     if (decision.action === "save") {
       return { stop: true, exitCode: 0 };

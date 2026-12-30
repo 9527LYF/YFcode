@@ -478,6 +478,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
           ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
           signal: combinedSignal,
           unattended: { policy: unattendedPolicy },
+          budget: { maxMinutes: Math.max(0.0001, remainingMs / 60_000) },
         });
       } catch (error) {
         runError = error;
@@ -509,6 +510,10 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
         state = "failed";
         reason = "infrastructure_error";
         detail = errorMessage(runError);
+      } else if (result?.budgetExceeded) {
+        state = "blocked";
+        reason = "budget_exhausted";
+        budgetExhausted = true;
       } else if (evidence?.verdict === "verified") {
         const branch = attempt?.branch ?? evidence.branch;
         const attemptId = attempt?.id ?? evidence.attemptId;
@@ -569,13 +574,17 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
         reportItem.verdict = evidence.verdict;
         if (evidence.worker?.kind) reportItem.workerKind = evidence.worker.kind;
         if (evidence.branch) reportItem.branch = evidence.branch;
+      }
+      if (result?.usage) {
+        reportItem.tokens = { input: result.usage.total.inputTokens, output: result.usage.total.outputTokens };
+      } else if (evidence) {
         if (evidence.cost.tokensIn !== undefined) reportItem.tokens.input = evidence.cost.tokensIn;
         if (evidence.cost.tokensOut !== undefined) reportItem.tokens.output = evidence.cost.tokensOut;
       }
       if (resultRef !== undefined) reportItem.resultRef = resultRef;
       if (mergeInfo) reportItem.merge = mergeInfo;
-      reportItem.activeMs = Math.max(0, endedMs - itemStartedMs);
-      reportItem.humanWaitMs = 0;
+      reportItem.activeMs = result?.timing?.activeMs ?? Math.max(0, endedMs - itemStartedMs);
+      reportItem.humanWaitMs = result?.timing?.humanWaitMs ?? 0;
       if (options.signal?.aborted) externalCancelled = true;
     };
 
@@ -697,8 +706,10 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
 
     const endedMs = now();
     const endedAt = new Date(endedMs).toISOString();
-    const activeMs = Math.max(0, endedMs - startedMs);
     const items = queued.map((item) => reportItems.get(item.id)!);
+    const humanWaitMs = items.reduce((sum, item) => sum + item.humanWaitMs, 0);
+    const wallMs = Math.max(0, endedMs - startedMs);
+    const activeMs = Math.max(0, wallMs - humanWaitMs);
     const totals = {
       items: items.length,
       merged: items.filter((item) => item.state === "merged").length,
@@ -707,7 +718,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
       failed: items.filter((item) => item.state === "failed").length,
       queued: items.filter((item) => item.state === "queued").length,
       activeMs,
-      humanWaitMs: 0,
+      humanWaitMs,
       tokensIn: items.reduce((sum, item) => sum + (item.tokens.input ?? 0), 0),
       tokensOut: items.reduce((sum, item) => sum + (item.tokens.output ?? 0), 0),
       costUsd: "unknown" as const,
@@ -724,7 +735,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
         minutes: options.budgetMinutes,
         maxCostUsd: options.maxCostUsd ?? null,
         activeMs,
-        humanWaitMs: 0,
+        humanWaitMs,
         exhausted: budgetExhausted,
         ...(costNote ? { costNote } : {}),
       },

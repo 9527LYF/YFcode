@@ -174,6 +174,18 @@ export function renderRunShow(input: RunShowInput, options: { verbose?: boolean 
         lines.push(`   ${decision.at} [${decision.by}] ${decision.type}: ${shorten(decision.detail, 120)}`);
       }
     }
+    if (flight.usage) {
+      const totalIn = flight.usage.driverInputTokens + flight.usage.workerInputTokens;
+      const totalOut = flight.usage.driverOutputTokens + flight.usage.workerOutputTokens;
+      lines.push(
+        ` 用量: Driver ${flight.usage.driverInputTokens} in / ${flight.usage.driverOutputTokens} out · Worker ${flight.usage.workerInputTokens} in / ${flight.usage.workerOutputTokens} out · 合计 ${totalIn} in / ${totalOut} out · 费用 unknown（订阅制）`,
+      );
+    }
+    if (flight.timing) {
+      lines.push(
+        ` 计时: wall ${(flight.timing.wallMs / 1000).toFixed(1)}s · humanWait ${(flight.timing.humanWaitMs / 1000).toFixed(1)}s · active ${(flight.timing.activeMs / 1000).toFixed(1)}s`,
+      );
+    }
     if (flight.nextAction) lines.push(` 下一步: ${flight.nextAction}`);
   }
 

@@ -187,6 +187,7 @@ export function buildWorkerFailureEvidence(input: {
   message: string;
   tokens?: DeliverableEnvelope["tokens"];
   workerVersion?: string;
+  workerKind?: import("@yfcode/contracts").ConcreteWorkerKind;
   now?: string;
 }): EvidenceBundle {
   const at = input.now ?? new Date().toISOString();
@@ -203,7 +204,7 @@ export function buildWorkerFailureEvidence(input: {
     diffRef: input.diffRef,
     changedFiles: input.changedFiles,
     worker: {
-      kind: input.contract.worker.kind,
+      kind: input.workerKind ?? input.contract.worker.kind,
       ...(input.workerVersion !== undefined ? { version: input.workerVersion } : {}),
     },
     verification: {

@@ -101,6 +101,8 @@ describe("yf run / yf runs (CLI layer)", () => {
     expect(out.text).toContain(`Run ${result.runId} 已完成`);
     expect(out.text).toContain(`集成分支：yf/integration/${result.runId!.slice(4, 8)}`);
     expect(out.text).toContain(`查看详情：yf runs show ${result.runId}`);
+    expect(out.text).toContain("用量：Driver");
+    expect(out.text).toContain("计时：wall");
     // Prompts asked in order: plan confirm, then result action.
     expect(prompter.prompts).toHaveLength(2);
     expect(prompter.prompts[0]).toContain("确认并派发");
@@ -123,6 +125,8 @@ describe("yf run / yf runs (CLI layer)", () => {
     expect(showOut.text).toContain("evidence_");
     expect(showOut.text).toContain("verdict=verified");
     expect(showOut.text).toContain("merge.completed");
+    expect(showOut.text).toContain("用量: Driver");
+    expect(showOut.text).toContain("计时: wall");
     expect(showOut.text).toContain("事件时间线");
     expect(() => runRunsShow("run_doesnotexist", { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: () => {} })).toThrow(
       RuntimeError,
@@ -405,6 +409,8 @@ describe("yf run / yf runs (CLI layer)", () => {
     expect(outB.text).toContain("REJECTED");
     expect(outB.text).toContain("VERIFIED");
     expect(outB.text).toContain(`Run ${runId} 已完成`);
+    expect(outB.text).toContain("用量：Driver");
+    expect(outB.text).toContain("计时：wall");
     // Brain swap reached the gateway with the requested model.
     expect(requestedModels).toContainEqual({ role: "driver", model: "deepseek-v4.1-flash-fast" });
     expect(driverB.requests).toHaveLength(2);

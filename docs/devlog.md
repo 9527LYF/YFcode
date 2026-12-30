@@ -294,3 +294,36 @@ $ pnpm yf init --yes
   2. 第二次批量（`batch_c00bb9d3974f`，`yf inbox start --budget-minutes 10 --worker native`，收件箱 3 个 queued 独立任务，ceiling 默认：`allowProtectedPaths=[]`、`allowNetwork=false`、`allowedCommands=[node tests/basic.test.js]`）：流程无人工交互跑完 81.5s，结果 **merged=2, needs_you=1**：README 追加任务 verified → 合并 `yf/integration/c00b`（`attempt_be6759bde2d3`/`evidence_b1cf8ad2147d`，提交 `ee3821…`）；创建 `src/notes.js` 任务 verified（`attempt_35bb9c50bf06`/`evidence_63faf4c03e01`，映射后的 `allowedCommands` 在 ceiling 内）→ 合并（提交 `53fa00…`）；修改受保护 `package.json` 的任务自动规划申请 `allowProtectedPaths=["package.json"]`，因 ceiling 未开启 `--allow-protected` 被 `policy.denied` 立即中止为 `needs_you`（`run_3c90ff691d32`，原因含“受保护路径 package.json 未被批次 --allow-protected 覆盖”），未阻塞后续条目且未修改主检出。集成 worktree 全量 `test`（`node tests/basic.test.js`）exit 0（311ms），报告 `集成测试: passed`、`active 81.5s`、`humanWait 0.0s`、tokens 合计 16999 in / 2373 out、费用 unknown；主工作区 README/src 未变。
   3. `yf inbox show batch_c00bb9d3974f` 回看报告成功；`yf todo list` 显示两条 `merged` 与一条 `needs_you` 及原因。
 - 已知边界：S1.3 的 active 计时为批次墙钟（S1.4 加入 Driver/Worker tokens 计程与 humanWait 扣除）；未开始条目预算耗尽保持 queued，需下次 `yf inbox start` 继续；`needs_you` 条目保留 run/attempt/worktree/证据供人工处理，不自动回滚已合并条目。
+
+## S1.4 · 失败自动处理与成本/耗时可见（2026-12-30）— 完成（S1 收官）
+
+**交付**
+
+- `@yfcode/core` 配置：`retry: { maxAutoRetries: 1, fallbackToNative: true }` 加入严格 schema 与 `defaultConfig()`（`~/.yf/config.yaml` 可覆盖；`maxAutoRetries: 0` 可关闭自动重试）。
+- `@yfcode/contracts` FlightState 增加可选 `usage`（`driverInputTokens/driverOutputTokens/workerInputTokens/workerOutputTokens`）与 `timing`（`wallMs/humanWaitMs/activeMs`），旧 FlightState 仍可解析。
+- `@yfcode/orchestrator` ConvoySession：
+  - `#handleTaskDispatch` 改为按 attempt 循环：仅当证据 `verdict="error"`（Worker 非正常完成/超时/缺失 CLI/setup 失败/验证基础设施错误）且未超过 `config.retry.maxAutoRetries` 时自动重试；保留旧 attempt 的 error EvidenceBundle 与 `evidence.created`/`verify.finished` 事件；记录 `decision.auto_retry`（`by:"policy"`，payload 含 failedAttemptId/failedEvidenceId/failedVerdict/nextWorker/retryIndex/maxAutoRetries/reason）；若合同 Worker 是 `codex` 且 `fallbackToNative=true`，下一次 attempt 用 native runner（合同不改，attempt/evidence workerKind 如实为 native）；否则同 Worker 重试；第二次仍 error 正常交回 Driver/用户；`rejected` 永不自动重试；`#autoRetriesUsed` 按 task 记账，后续再次 dispatch 也不会超过总次数。
+  - 计程：Driver 每轮 `runTurn.usage` 累加，Worker 每次 attempt 的 Evidence cost tokens 累加（含失败 attempt）；`ConvoyResult.usage = { driver, worker, total }`、`ConvoyResult.timing = { wallMs, humanWaitMs, activeMs }`、`budgetExceeded?`；`FlightState.usage/timing` 随每次 commit 持久化。
+  - 人工等待：`confirmPlan`、`decideResult`、`askUser` 与交互审批器 approver 全部经 `#measureHumanWait` 计时；unattended 自动策略不计人工等待。
+  - 预算：`RunConvoyOptions.budget.maxMinutes` 按 `activeMs = wallMs - humanWaitMs` 判定（每轮 Driver turn 前后检查）；超预算时以 `budget_exceeded` 结束当前 run、返回 `budgetExceeded:true` 与 exitCode 1，人工等待不计入预算。
+  - BatchRunner 将每个条目的 `remainingMs` 作为 `budget.maxMinutes` 传入 ConvoySession，并把 `result.budgetExceeded` 映射为 `blocked(budget_exhausted)`；报告 per-item 与 totals 使用 `ConvoyResult.usage.total`（Driver+Worker 合计 tokens）和 `timing`（activeMs/humanWaitMs），批次 budget/totals 的 activeMs = wall − humanWaitMs；`--max-cost-usd` 仍只记录提示。
+- 展示：
+  - `yf run` / `yf resume` 完成摘要新增两行：`用量：Driver … · Worker … · 合计 … · 费用 unknown（订阅制）` 与 `计时：wall …s · humanWait …s · active …s`；
+  - `yf runs show` 从 FlightState 显示 `用量:` 与 `计时:`；ResultCard 仍显示本 attempt 的 Worker tokens；
+  - BatchReport 每项与合计显示 active/humanWait/tokens/费用 unknown（S1.3 的 Worker-only tokens 升级为 Driver+Worker 合计）。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：34 个测试文件、**222 通过 / 1 跳过**（223）。
+- 新增 5 个 `retry-timing.test.ts` 用例 + 既有测试增补断言：
+  1. fake Codex `exit3` → 自动回退 native（`maxAutoRetries:1, fallbackToNative:true`）→ 最终 verified；合同仍 `worker.kind=codex`，attempts 为 `[codex/error, native/verified]`，旧 error EvidenceBundle 保留且 infraError 含“Codex 退出码 3”，事件恰有 1 条 `decision.auto_retry`（`nextWorker:"native"`）与 2 条 `evidence.created`，FlightState decision `by:"policy"`；
+  2. native 连续 error：自动重试一次后停止，共 2 个 attempt 均 error，`decision.auto_retry` 恰 1 条，不无限重试；
+  3. `rejected` 不自动重试：用户手动 rework 才产生第 2 个 attempt，无 `decision.auto_retry`；
+  4. tokens/timing 精确累计：Driver 34 in/14 out、Worker 22 in/9 out、合计 56 in/23 out；`ConvoyResult.usage/timing`、FlightState.usage/timing、`renderRunShow` 的“用量:/计时:”一致；
+  5. 人工等待排除预算与 active 超预算：confirmPlan 等待 1500ms、budget 1200ms active 仍 completed（wall > 1200、humanWait≥1400、active<1200）；250ms 慢流式响应在 120ms active 预算下 `budgetExceeded:true`、status=failed、exitCode=1；
+  6. 既有失败类 Codex/Convoy 用例显式 `maxAutoRetries:0` 保持单 attempt 语义；CLI `run.test` 增加摘要/`runs show` 的用量与计时断言；`batch.test` 增加每项/合计 tokens 与 humanWait 断言；`config.test` 增加 retry 默认/覆盖/非法值断言。
+- **真实 smoke（隔离临时仓库 `yf-s1-smoke-4`，`deepseek-v4.1-flash`，独立 `YF_HOME`）**：
+  1. PATH 前置 fake `codex.cmd`（`FAKE_CODEX_MODE=exit3`）运行 `yf run --worker codex "修复 src/calc.js 中的 add 函数…"`：真实 Driver 规划（Worker：codex）→ 用户 `y` → Codex 子进程 exit3 → attempt `attempt_47ef766c68d4` error evidence `evidence_1e67d28e6cbe`（保留）→ `decision.auto_retry`（`[policy]`，`nextWorker: native`）→ native attempt `attempt_120281ac67b6` 由真实 Worker 修复 `a - b`→`a + b`，验证 `test` exit 0 → verified（`evidence_3ff0e04dae33`）→ 用户 `m` 合并到 `yf/integration/7b96`，Run `run_7b9652697aaf` 完成。
+  2. 完成摘要实测输出：`用量：Driver 29371 in / 1363 out · Worker 11098 in / 525 out · 合计 40469 in / 1888 out · 费用 unknown（订阅制）`；`计时：wall 141.4s · humanWait 103.2s · active 38.2s`（交互等待计入 humanWait 并从 active 中扣除）。
+  3. `yf runs show run_7b9652697aaf` 实测显示 `[policy] decision.auto_retry: attempt_47ef766c68d4 error → native（第 1 次自动重试）`、两个 attempt（codex/error + native/verified）、`用量: Driver 29371 in / 1363 out · Worker 11098 in / 525 out · 合计 40469 in / 1888 out`、`计时: wall 141.4s · humanWait 103.2s · active 38.2s`。
+- **S1 收官对照**：S1.1 setup 缓存/diff 审查、S1.2 权限信封/持久白名单、S1.3 收件箱/批量 BatchReport、S1.4 自动重试回退/计程预算均已实现并有自动化 + 真实 smoke；`docs/s1-plan.md` §4 六条 DoD 全部满足。S2 候选（L1/L2 证据门禁、意图映射 diff、Verified PR、验证瘦身等）仍按 v4-plan §19 留待后续，不在 S1 范围。

@@ -17,6 +17,13 @@ export const openAiCompatibleConfigSchema = z.strictObject({
   apiKeyEnv: z.string().min(1),
 });
 
+export const retryConfigSchema = z.strictObject({
+  maxAutoRetries: z.number().int().min(0),
+  fallbackToNative: z.boolean(),
+});
+
+export type RetryConfig = z.infer<typeof retryConfigSchema>;
+
 export const yfConfigSchema = z.strictObject({
   version: z.literal(1),
   provider: z.strictObject({
@@ -38,6 +45,7 @@ export const yfConfigSchema = z.strictObject({
     commandTimeoutSec: z.number().int().positive(),
     codexTimeoutSec: z.number().int().positive(),
   }),
+  retry: retryConfigSchema,
 });
 
 export type YfConfig = z.infer<typeof yfConfigSchema>;
@@ -62,6 +70,10 @@ export function defaultConfig(): YfConfig {
       maxSteps: { driver: 40, worker: 80 },
       commandTimeoutSec: 300,
       codexTimeoutSec: 1200,
+    },
+    retry: {
+      maxAutoRetries: 1,
+      fallbackToNative: true,
     },
   };
 }

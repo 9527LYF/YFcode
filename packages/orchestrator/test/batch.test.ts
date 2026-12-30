@@ -23,6 +23,14 @@ import {
 } from "./helpers.js";
 
 const fixtures: ConvoyRepoFixture[] = [];
+const zeroMetrics = {
+  usage: {
+    driver: { inputTokens: 0, outputTokens: 0 },
+    worker: { inputTokens: 0, outputTokens: 0 },
+    total: { inputTokens: 0, outputTokens: 0 },
+  },
+  timing: { wallMs: 0, humanWaitMs: 0, activeMs: 0 },
+};
 function repo(): ConvoyRepoFixture {
   const fixture = makeConvoyRepo();
   fixtures.push(fixture);
@@ -122,6 +130,10 @@ describe("BatchRunner", () => {
     expect(report.integration.branch).toMatch(/^yf\/integration\/[0-9a-f]{4}$/);
     expect(report.integration.integrationTestStatus).toBe("passed");
     expect(report.integration.integrationTest?.exitCode).toBe(0);
+    expect(itemA!.tokens.input).toBeGreaterThan(0);
+    expect(itemC!.tokens.output).toBeGreaterThan(0);
+    expect(report.totals.tokensIn).toBeGreaterThan(0);
+    expect(report.totals.humanWaitMs).toBe(0);
     expect(report.ceiling).toEqual({ allowProtectedPaths: [], allowNetwork: false, allowedCommands: [] });
     expect(driverGateway.remaining).toBe(0);
     expect(workerGateway.remaining).toBe(0);
@@ -172,6 +184,7 @@ describe("BatchRunner", () => {
         attempts: [],
         exitCode: 1,
         needsYouReason: `fake needs_you for ${options.goal}`,
+        ...zeroMetrics,
       };
     };
     const { report } = await runBatch({
@@ -218,6 +231,7 @@ describe("BatchRunner", () => {
         phase: "result_ready",
         attempts: [],
         exitCode: 0,
+        ...zeroMetrics,
       };
     };
     const { report } = await runBatch({
@@ -267,6 +281,7 @@ describe("BatchRunner", () => {
       attempts: [],
       exitCode: 1,
       needsYouReason: "fake",
+      ...zeroMetrics,
     });
     const { report } = await runBatch({
       repoRoot: fixture.repo,

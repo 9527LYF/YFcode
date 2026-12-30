@@ -310,6 +310,7 @@ describe("Convoy orchestration (native worker)", () => {
         textEvents("没有可执行验证命令，需人工确认。"),
       ],
       workerScript: [fixCalcToolCall(), textEvents("已修复。")],
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(result.evidence?.verdict).toBe("needs_review");
@@ -323,6 +324,7 @@ describe("Convoy orchestration (native worker)", () => {
     const { result, logs } = await runConvoyHarness(fixture, {
       driverScript: [planSubmitCall(planDraft({ verificationCommands: ["badcmd"] })), dispatchCall(), textEvents("验证基础设施错误。")],
       workerScript: [fixCalcToolCall(), textEvents("已修复。")],
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(result.evidence?.verdict).toBe("error");
@@ -452,6 +454,7 @@ describe("Convoy orchestration (native worker)", () => {
       driverScript: [planSubmitCall(planDraft({ workerKind: "codex" })), dispatchCall(), textEvents("Worker 失败，未产生交付。")],
       workerScript: [],
       extraWorkerRunners: { codex: runner },
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(workerGateway.requests).toHaveLength(0);
@@ -467,6 +470,7 @@ describe("Convoy orchestration (native worker)", () => {
     const { result, workerGateway, logs } = await runConvoyHarness(fixture, {
       driverScript: [planSubmitCall(planDraft()), dispatchCall(), textEvents("setup 失败，没有派发给 Worker。")],
       workerScript: [],
+      retry: { maxAutoRetries: 0, fallbackToNative: true },
       resultDecisions: [{ action: "abandon" }],
     });
     expect(workerGateway.requests).toHaveLength(0);

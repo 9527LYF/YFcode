@@ -23,6 +23,7 @@ import {
 import {
   runConvoy,
   type ConvoyCallbacks,
+  type ConvoyResult,
   type ResultDecision,
 } from "@yfcode/orchestrator";
 import { createInteractiveApprover } from "../approval.js";
@@ -182,6 +183,15 @@ export function defaultAskUser(prompter: LinePrompter | undefined, write: (chunk
   };
 }
 
+export function formatRunMetrics(result: Pick<ConvoyResult, "usage" | "timing">): string[] {
+  const usage = result.usage;
+  const timing = result.timing;
+  return [
+    `用量：Driver ${usage.driver.inputTokens} in / ${usage.driver.outputTokens} out · Worker ${usage.worker.inputTokens} in / ${usage.worker.outputTokens} out · 合计 ${usage.total.inputTokens} in / ${usage.total.outputTokens} out · 费用 unknown（订阅制）\n`,
+    `计时：wall ${(timing.wallMs / 1000).toFixed(1)}s · humanWait ${(timing.humanWaitMs / 1000).toFixed(1)}s · active ${(timing.activeMs / 1000).toFixed(1)}s\n`,
+  ];
+}
+
 /** `yf run "<goal>"`: drive one convoy run with the native driver + worker(s). */
 export async function runConvoyCommand(options: RunCommandOptions): Promise<RunCommandResult> {
   const cwd = path.resolve(options.cwd);
@@ -268,6 +278,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
       signal: controller.signal,
     });
     write("\n");
+    for (const line of formatRunMetrics(result)) write(line);
     if (result.status === "completed") {
       const branch = `yf/integration/${shortId(result.runId)}`;
       write(`✓ Run ${result.runId} 已完成。\n`);

@@ -354,6 +354,23 @@ export const flightStateSchema = z.object({
   openQuestions: z.array(flightOpenQuestionSchema),
   pending: flightPendingSchema,
   nextAction: z.string().min(1).optional(),
+  /** Accumulated token usage for the run (S1.4). */
+  usage: z
+    .object({
+      driverInputTokens: z.number().int().nonnegative(),
+      driverOutputTokens: z.number().int().nonnegative(),
+      workerInputTokens: z.number().int().nonnegative(),
+      workerOutputTokens: z.number().int().nonnegative(),
+    })
+    .optional(),
+  /** Wall-clock/human-wait/active timing for the run (S1.4). */
+  timing: z
+    .object({
+      wallMs: z.number().nonnegative(),
+      humanWaitMs: z.number().nonnegative(),
+      activeMs: z.number().nonnegative(),
+    })
+    .optional(),
   updatedAt: isoDateTimeSchema,
 });
 export type FlightState = z.infer<typeof flightStateSchema>;

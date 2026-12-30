@@ -585,6 +585,9 @@ limits:
   maxSteps: { driver: 40, worker: 80 }
   commandTimeoutSec: 300
   codexTimeoutSec: 1200
+retry:
+  maxAutoRetries: 1                   # 仅 error 证据自动重试；0 可关闭
+  fallbackToNative: true              # Codex Worker 失败/超时优先回退 native（合同不改）
 ```
 
 **项目级 `.yf/project.yaml`**（`yf init` 生成，可提交到仓库）
@@ -645,7 +648,7 @@ verification:
 
 | 阶段 | 目标 | 候选内容（按用户反馈取用） |
 |---|---|---|
-| **S1 车队基本功** | 让"离开电脑也能干活"成立 | 预授权权限信封（TaskContract 声明可改 lockfile/联网等，一次批准、越界 needs_you）→ 任务收件箱/批量与 BatchReport；单层依赖与 2 并行；持久化审批白名单；合并前全量测试；预算/人审等待计时 |
+| **S1 车队基本功**（已完成，见 [s1-plan.md](s1-plan.md) 与 devlog S1.1–S1.4） | 让"离开电脑也能干活"成立 | 预授权权限信封（TaskContract 声明可改 lockfile/联网等，一次批准、越界 needs_you）→ 任务收件箱/批量与 BatchReport；单层依赖与 2 并行；持久化审批白名单；合并前全量测试；预算/人审等待计时；setup 缓存与 diff 审查；自动重试/回退与 tokens 计程 |
 | **S2 证据门禁** | 让"verified"更像证明 | Driver 规划期写最小 repro 确认基线红（L1）；独立 Test Author + 隐藏门禁 + 参考解探针（L2）；意图映射 diff；Verified PR / 交付凭证（可复现命令）；验证瘦身 |
 | **S3 车队学习与协作原语** | 越用越准、越来越多玩法 | 试驾（同一合同多 lane 并排）；可分支决定账本（从任意决策点 fork 重飞）；能力卡 + Fit Check + 真实实绩路由；失败即考题/剧本；Claude Code 适配器与 ACP、Codex app-server（审批/中断/steer）；外部 Agent 当 Brain（MCP/CLI 工具桥，可选） |
 | **S4 驾驶舱** | 可视化与远程 | Web Crew Chat、计划/收件箱/证据视图、多端续接；浏览器 Preview 证据；Replay 分享 |

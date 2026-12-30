@@ -201,6 +201,8 @@ export interface RunHarnessOptions {
   extraWorkerRunners?: Partial<Record<"native" | "codex", WorkerRunner>>;
   codexCommand?: string;
   codexTimeoutSec?: number;
+  retry?: YfConfig["retry"];
+  budget?: { maxMinutes?: number };
   signal?: AbortSignal;
   goal?: string;
 }
@@ -234,10 +236,13 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     repoRoot: fixture.repo,
     goal: options.goal ?? "修复 add 函数，让测试通过",
     paths: fixture.paths,
-    config:
-      options.codexTimeoutSec !== undefined
-        ? { ...fixture.config, limits: { ...fixture.config.limits, codexTimeoutSec: options.codexTimeoutSec } }
-        : fixture.config,
+    config: {
+      ...fixture.config,
+      ...(options.codexTimeoutSec !== undefined
+        ? { limits: { ...fixture.config.limits, codexTimeoutSec: options.codexTimeoutSec } }
+        : {}),
+      ...(options.retry ? { retry: options.retry } : {}),
+    },
     projectConfig: fixture.projectConfig,
     driverModel: "fake-driver",
     workerModel: "fake-worker",
@@ -249,6 +254,7 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
+    ...(options.budget ? { budget: options.budget } : {}),
   };
   const result = await runConvoy(runOptions);
   return { result, driverGateway, workerGateway, logs };

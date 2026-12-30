@@ -69,7 +69,7 @@ pnpm yf inbox show <batchId>
 
 > 说明：模型调用走 OpenAI 兼容的 `ModelGateway`，默认 provider 为 OpenCode Go（默认模型 `deepseek-v4.1-flash`）；需要设置环境变量 `OPENCODE_API_KEY`，或在 `~/.yf/config.yaml` 的 `provider.openai-compatible.apiKey` 中填写（见 `packages/core/src/config.ts`）。未实现的命令/特性不在本文档承诺范围内。
 
-## 已知限制（S1 阶段）
+## 已知限制（S1 完成时）
 
 - **单用户本地 CLI**：Web Crew Chat / 驾驶舱、试驾、自治度旋钮、L1/L2 红灯门禁、能力卡路由等属于后续阶段，尚未实现；任务收件箱与批量车队已由 `yf todo` / `yf inbox` 提供。
 - **worktree setup 缓存仅覆盖 node_modules**：同一仓库依赖声明（lockfile/workspace 清单）与 setup argv 不变时，后续 Attempt 从 `~/.yf/setup-cache/<repoHash>/<key>/` 恢复根及 workspace 包内的 `node_modules` 并跳过 setup 命令；恢复失败自动回退执行 setup。不处理 Python/Go 等虚拟环境，S1 暂未提供 `yf cache` 自动清理/配额命令。
@@ -77,8 +77,9 @@ pnpm yf inbox show <batchId>
 - **Codex Worker 为一次性非交互执行**：默认模型由 `~/.yf/config.yaml` 的 `models.codex` 指定，缺省 `opencode-go/deepseek-v4.1-flash`（OpenCode Go 套餐里的 DeepSeek V4.1 Flash，通过 `codex exec -m` 传入；设成 `inherit` 则沿用 Codex 自身 `~/.codex/config.toml` 的模型；`yf run --model` 只覆盖 Driver 模型，不改 Worker 模型）。不支持运行中审批转发 / steer / app-server JSON-RPC；Codex 自带的 Windows `workspace-write` 沙箱允许工作区写文件与命令，但可能拦截本地回环网络与部分进程/临时目录清理，因此 Codex 在沙箱内自跑含回环测试的 `pnpm test` 可能失败——最终结论以沙箱外独立验证器的 EvidenceBundle 为准。
 - **审批白名单与会话/权限信封**：`[s]` 仍只对本会话同类命令生效；需要跨会话免审批时用 `yf policy allow` 写入项目级 `.yf/policy.yaml`（只接受非危险命令类），或在任务计划的 `permissions.allowedCommands` 中声明并随 PlanCard 一次批准。危险命令（递归删除、`git push`、下载即执行等）永远逐条询问、不会被任何白名单放行；复合命令、带选项开关的命令不会进入命令类白名单（对非危险复合命令输入 `[s]` 等价于本次允许一次）。任务 `permissions.allowProtectedPaths` 可精确移除 `mustNotEdit` 中的同名保护项（如 `package.json`），使该任务在范围内修改它且范围检查通过；未声明的受保护路径仍被判越界/需人工确认。
 - **网络权限仅声明**：`permissions.network`（`off` / `allowlist` / `on`）会写入并展示在冻结合同中，但 S1 尚未实现网络隔离或代理强制执行。
-- **批量车队（yf inbox）边界**：默认 ceiling 只包含 `.yf/project.yaml` 命名命令的命令类；要允许任务改受保护路径需显式 `--allow-protected`，要允许非 off 网络声明需 `--allow-network`，额外命令类用 `--allow-commands`。计划/Worker 审批越界会立即把该条目置为 `needs_you`（保留 run/attempt/worktree/证据，不阻塞其他条目）。并发 2 仅在全部 queued 条目 `pathsHint` 非空且两两不重叠时启用，否则自动降级 1 并写入报告原因。预算耗尽后未开始条目保持 queued；预算按 active 墙钟计，S1.4 再加入 Driver/Worker token 计程与 humanWait 扣除；`--max-cost-usd` 因订阅制费用 unknown 仅提示不强制。集成 worktree 全量 `test` 失败会标 `integration_test_failed` 但不自动回滚已合并条目。
-- **订阅制费用**：OpenCode Go 套餐只记录 token 用量，美元费用标 `unknown`，不做精确计费；Driver 与原生 Worker 的 token 分别记录在各自会话/证据中。
+- **批量车队（yf inbox）边界**：默认 ceiling 只包含 `.yf/project.yaml` 命名命令的命令类；要允许任务改受保护路径需显式 `--allow-protected`，要允许非 off 网络声明需 `--allow-network`，额外命令类用 `--allow-commands`。计划/Worker 审批越界会立即把该条目置为 `needs_you`（保留 run/attempt/worktree/证据，不阻塞其他条目）。并发 2 仅在全部 queued 条目 `pathsHint` 非空且两两不重叠时启用，否则自动降级 1 并写入报告原因。预算按 active 时间（wall − humanWait）判定，耗尽后未开始条目保持 queued 并在报告标 `budget_exhausted`；`--max-cost-usd` 因订阅制费用 unknown 仅提示不强制。集成 worktree 全量 `test` 失败会标 `integration_test_failed` 但不自动回滚已合并条目。
+- **失败自动重试与计程**：`~/.yf/config.yaml` 的 `retry` 默认 `{ maxAutoRetries: 1, fallbackToNative: true }`；仅对证据 `verdict=error`（Worker 异常/超时/缺失 CLI/setup 失败/验证基础设施错误）自动重试，Codex 失败优先回退 native runner（合同不改，attempt/evidence 如实记录 workerKind），`rejected`（代码/测试失败）不自动重试；第二次仍 error 正常交回 Driver/用户。Driver/Worker token 分别累计并写入 `FlightState.usage`、`ConvoyResult.usage`、`runs show` 摘要与 BatchReport；人工等待（计划/结果确认、ask_user、审批）计入 `humanWaitMs` 并从 `activeMs` 与预算中扣除；美元费用仍为 `unknown`（订阅制）。
+- **订阅制费用**：OpenCode Go 套餐只记录 token 用量，美元费用标 `unknown`，不做精确计费；Driver 与 Worker 的 token 分别累计展示（ResultCard 显示当前 attempt 的 Worker tokens）。
 - **无 `git push` / 自动改主分支**：合并只进入本地集成分支 `yf/integration/<runShort>`，需手动 `git merge` 到目标分支。
 - **依赖外部 CLI**：模型调用依赖 OpenCode Go 的 OpenAI 兼容端点；Codex Worker 依赖本机已安装并登录的 `codex` CLI（以及 Windows 沙箱可用）。
 
