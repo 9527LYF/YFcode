@@ -415,6 +415,14 @@ export const verificationRecordSchema = z.object({
   repro: reproVerificationSchema.optional(),
   gate: gateVerificationSchema.optional(),
   integrityViolations: z.array(z.string()).optional(),
+  testSelection: z
+    .object({
+      mode: z.enum(["related", "full"]),
+      selectedFiles: z.array(z.string()),
+      skippedCount: z.number().int().nonnegative(),
+      reason: z.string().optional(),
+    })
+    .optional(),
   startedAt: isoDateTimeSchema,
   endedAt: isoDateTimeSchema,
 });

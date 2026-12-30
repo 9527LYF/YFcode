@@ -37,6 +37,13 @@ const projectConfigFileSchema = z.strictObject({
   verification: z
     .strictObject({
       commands: z.array(z.string().min(1)),
+      testSlimming: z
+        .strictObject({
+          enabled: z.boolean().optional(),
+          strategy: z.enum(["auto", "related", "off"]).optional(),
+          fullTestPolicy: z.enum(["on-merge", "always"]).optional(),
+        })
+        .optional(),
     })
     .optional(),
   protectedPaths: z.array(z.string().min(1)).optional(),
@@ -50,6 +57,13 @@ export const projectConfigSchema = z.strictObject({
   setup: projectSetupSchema.optional(),
   verification: z.strictObject({
     commands: z.array(z.string().min(1)),
+    testSlimming: z
+      .strictObject({
+        enabled: z.boolean(),
+        strategy: z.enum(["auto", "related", "off"]),
+        fullTestPolicy: z.enum(["on-merge", "always"]),
+      })
+      .optional(),
   }),
   protectedPaths: z.array(z.string().min(1)),
   riskPaths: z.array(z.string().min(1)),
@@ -96,7 +110,18 @@ export function parseProjectConfig(text: string, sourceLabel = ".yf/project.yaml
     name: file.name,
     commands: file.commands,
     ...(file.setup ? { setup: file.setup } : {}),
-    verification: { commands: verificationCommands },
+    verification: {
+      commands: verificationCommands,
+      ...(file.verification?.testSlimming
+        ? {
+            testSlimming: {
+              enabled: file.verification.testSlimming.enabled ?? false,
+              strategy: file.verification.testSlimming.strategy ?? "auto",
+              fullTestPolicy: file.verification.testSlimming.fullTestPolicy ?? "on-merge",
+            },
+          }
+        : {}),
+    },
     protectedPaths: [...new Set(protectedPaths)],
     riskPaths: [...new Set(file.riskPaths ?? [])],
   };

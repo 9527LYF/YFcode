@@ -16,6 +16,7 @@ import type { ArtifactStore, ProjectConfig } from "@yfcode/core";
 import { checkScope, runArgv, scrubEnv, type GitWorkspace } from "@yfcode/workspace";
 import { checkOverlayIntegrity, evaluateGreenRun, executeRepro, writeOverlayFiles } from "./repro.js";
 import { buildIntentMap } from "./intent-map.js";
+import { planTestSelection } from "./test-selection.js";
 
 export interface VerifyAttemptInput {
   runId: string;
@@ -119,6 +120,9 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
   }
 
   const commands: CommandResult[] = [];
+  let testSelection:
+    | { mode: "related" | "full"; selectedFiles: string[]; skippedCount: number; reason?: string }
+    | undefined;
   let infraError: string | undefined;
   let reproVerification: ReproVerification | undefined;
   let gateVerification: GateVerification | undefined;
@@ -136,18 +140,35 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
         break;
       }
       const timeoutMs = (command.timeoutSec ?? input.defaultCommandTimeoutSec) * 1000;
-      const result = await runArgv(command.argv, {
+      let argv = [...command.argv];
+      if (name === "test" && input.projectConfig.verification.testSlimming?.enabled) {
+        const plan = planTestSelection({
+          commandName: name,
+          commandArgv: command.argv,
+          changedFiles: envelope.changedFiles.map((file) => file.path),
+          projectConfig: input.projectConfig,
+          worktreePath: envelope.worktreePath,
+        });
+        testSelection = {
+          mode: plan.mode,
+          selectedFiles: plan.selectedFiles,
+          skippedCount: plan.skippedCount,
+          ...(plan.reason ? { reason: plan.reason } : {}),
+        };
+        if (plan.mode === "related" && plan.argv) argv = plan.argv;
+      }
+      const result = await runArgv(argv, {
         cwd: envelope.worktreePath,
         env: scrubEnv(process.env),
         timeoutMs,
         ...(input.signal ? { signal: input.signal } : {}),
       });
       const logRef = input.artifacts.put(
-        commandLogText(command.argv, result.exitCode, result.timedOut, result.aborted, result.durationMs, result.stdout, result.stderr),
+        commandLogText(argv, result.exitCode, result.timedOut, result.aborted, result.durationMs, result.stdout, result.stderr),
       ).ref;
       const commandResult: CommandResult = {
         name,
-        argv: [...command.argv],
+        argv,
         exitCode: result.exitCode,
         timedOut: result.timedOut,
         durationMs: result.durationMs,
@@ -157,7 +178,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       };
       commands.push(commandResult);
       if (result.spawnError !== undefined) {
-        infraError = `无法启动验证命令 ${name}（${command.argv.join(" ")}）: ${result.spawnError}`;
+        infraError = `无法启动验证命令 ${name}（${argv.join(" ")}）: ${result.spawnError}`;
         break;
       }
       if (input.signal?.aborted) {
@@ -342,6 +363,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       ...(reproVerification ? { repro: reproVerification } : {}),
       ...(gateVerification ? { gate: gateVerification } : {}),
       ...(integrityViolations.length > 0 ? { integrityViolations: [...new Set(integrityViolations)].sort() } : {}),
+      ...(testSelection ? { testSelection } : {}),
       startedAt,
       endedAt,
     },

@@ -397,3 +397,22 @@ $ pnpm yf init --yes
 
 - `pnpm typecheck` 通过；`attestation.test.ts` 通过：L1 verified 任务生成的 Attestation 具有 bundleDigest=evidence.digest、level L1、deterministic tier、test exit 0、repro passed/baseline matched、changedFiles `src/calc.js`、空 risks；`verifyDeliveryAttestation` 通过 JSON 往返；Markdown 含 Verified Delivery/Verification L1/L1 repro/Reproduce/digest；篡改 tokens、替换 digest、非 v1 对象均校验失败。
 - `apps/cli/test/run.test.ts` 增加 `runAttestCreate` 写 JSON `--out` + 打印 Markdown + `runAttestVerify` 通过断言。
+
+## S2.5 · 验证瘦身与合并前全量门禁（2026-12-30）— 完成（S2 收官）
+
+**交付**
+
+- 项目配置 `verification.testSlimming: { enabled, strategy: "auto"|"related"|"off", fullTestPolicy: "on-merge"|"always" }`（可选；未配置默认关闭）。
+- 新增 `test-selection.ts`（`planTestSelection`）：默认关闭；`fullTestPolicy=always`、空改动、>20 文件、测试/测试配置/lockfile/构建配置改动、框架不支持、子集为空均回退 full；支持 Vitest（`vitest related <files> --run` / `pnpm exec vitest ...`）、Jest（`--findRelatedTests`）、Go（`.go` 目录 `go test ./dir/...`）。
+- Verifier 在 `test` 命令启用瘦身时按 planner 返回 related argv 执行，Evidence 记录 `testSelection {mode, selectedFiles, skippedCount, reason?}`。
+- 合并前全量门禁：交互式 `ConvoySession` 在 related + `on-merge` 时合并前于 attempt worktree 跑全量项目 `test`，失败写 `merge.failed` payload `reason:"full_test_failed"` 且不合并、exit 1；`BatchRunner` 同样条件下失败标 `blocked(full_test_failed)` 不合并，全部合并后仍跑批次集成全量 test。
+
+**验证**
+
+- `slimming.test.ts` 2 个用例：planner 覆盖 Vitest/Jest/Go 与 disabled/always/测试文件/lockfile/>20 文件/空改动/未知框架回退；真实 ConvoySession + fake `vitest`：verifier 记录 `testSelection.mode="related"` 并执行 related 子集，合并前全量 `vitest` 失败 → `merge.failed(full_test_failed)`、无 `merge.completed`、exit 1。
+- `pnpm typecheck` 通过；全量 `pnpm test`：39 个测试文件，唯一失败为新增 CLI 断言写死 `[C1] satisfied`（实际默认条款映射到 `[C3] satisfied`），已修正并定向复测通过 → **237 通过 / 1 跳过（238）**。
+- **真实 Attestation smoke**：对 S1.4 真实运行 `run_7b9652697aaf`（attempt `attempt_120281ac67b6`）执行 `yf attest ... --out attest.json` 生成 Markdown+JSON 成功（L0/deterministic/native Worker/bundleDigest 匹配）；`yf attest verify attest.json` 实测 `✓ Attestation 校验通过`。
+
+## S2 收官
+
+S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repro、L2 Test Author/hidden gate/参考解探针/反作弊、IntentMap、Delivery Attestation、验证瘦身与合并前全量门禁；L0 旧行为兼容。L3/visual/benchmark/自动 push/建 PR/签名不在 S2。

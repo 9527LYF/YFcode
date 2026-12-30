@@ -220,7 +220,7 @@ describe("yf run / yf runs (CLI layer)", () => {
       }),
     ).toBe(0);
     expect(intentOut.text).toContain("IntentMap");
-    expect(intentOut.text).toContain("[C1] satisfied");
+    expect(intentOut.text).toContain("[C3] satisfied");
     expect(intentOut.text).toContain("src/calc.js#0");
     const attestJsonFile = path.join(fixture.base, "attestation.json");
     const attestOut = collector();

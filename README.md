@@ -38,6 +38,7 @@
 | `yf runs show <runId>` | 查看某个 Run 的状态、证据与事件时间线 | — |
 | `yf resume <runId>` | 从持久化 FlightState 恢复未完成的 Run（处理待确认 PlanCard/ResultCard，并以中立简报启动全新 Driver 会话） | `--model <id>` 在轮次边界换脑继续驾驶（省略则沿用原模型） |
 | `yf diff <attemptId>` | 输出某个 Attempt 证据中保存的逐行 diff 全文（ResultCard 决策时也可输入 `v` 查看） | — |
+| `yf diff <attemptId> --intent` | 显示确定性 IntentMap（按验收条款分组的 hunk、未映射、越界/受保护/测试弱化/高风险风险） | `--intent` |
 | `yf policy list` | 列出 `.yf/policy.yaml` 中持久化的项目级免审批命令类 | — |
 | `yf policy allow <classes...>` | 把一个或多个非危险命令类加入 `.yf/policy.yaml`（如 `"npm test"`），新会话自动放行 | 命令类形如 `"pnpm test"` / `"pytest"`，1–2 个 token、不能带选项开关或 shell 链接 |
 | `yf policy revoke <classes...>` | 从 `.yf/policy.yaml` 移除命令类 | 同上 |
@@ -47,6 +48,8 @@
 | `yf inbox start` | 无人值守批量车队：按权限天花板自动规划/派单/验证/合并到批次集成分支，产出并打印 BatchReport | `--budget-minutes N`（默认 30）；`--max-cost-usd X`；`--concurrency 1\|2`（默认 1，仅 pathsHint 全部非空且两两不重叠才并行 2）；`--allow-protected globs`；`--allow-network`；`--allow-commands classes`；`--worker native\|codex`；`--model <id>` |
 | `yf inbox list` | 列出本仓库的批量批次及汇总 | — |
 | `yf inbox show <batchId>` | 回看某个批次的 BatchReport | — |
+| `yf attest <attemptId>` | 生成 Delivery Attestation（默认 Markdown；`--json` 输出 JSON；`--out <file>` 同时写文件） | `--json`；`--out <file>` |
+| `yf attest verify <file>` | 校验 Attestation schema 与 digest；篡改/非法失败 | — |
 
 示例：
 
@@ -80,6 +83,7 @@ pnpm yf inbox show <batchId>
 - **批量车队（yf inbox）边界**：默认 ceiling 只包含 `.yf/project.yaml` 命名命令的命令类；要允许任务改受保护路径需显式 `--allow-protected`，要允许非 off 网络声明需 `--allow-network`，额外命令类用 `--allow-commands`。计划/Worker 审批越界会立即把该条目置为 `needs_you`（保留 run/attempt/worktree/证据，不阻塞其他条目）。并发 2 仅在全部 queued 条目 `pathsHint` 非空且两两不重叠时启用，否则自动降级 1 并写入报告原因。预算按 active 时间（wall − humanWait）判定，耗尽后未开始条目保持 queued 并在报告标 `budget_exhausted`；`--max-cost-usd` 因订阅制费用 unknown 仅提示不强制。集成 worktree 全量 `test` 失败会标 `integration_test_failed` 但不自动回滚已合并条目。
 - **失败自动重试与计程**：`~/.yf/config.yaml` 的 `retry` 默认 `{ maxAutoRetries: 1, fallbackToNative: true }`；仅对证据 `verdict=error`（Worker 异常/超时/缺失 CLI/setup 失败/验证基础设施错误）自动重试，Codex 失败优先回退 native runner（合同不改，attempt/evidence 如实记录 workerKind），`rejected`（代码/测试失败）不自动重试；第二次仍 error 正常交回 Driver/用户。Driver/Worker token 分别累计并写入 `FlightState.usage`、`ConvoyResult.usage`、`runs show` 摘要与 BatchReport；人工等待（计划/结果确认、ask_user、审批）计入 `humanWaitMs` 并从 `activeMs` 与预算中扣除；美元费用仍为 `unknown`（订阅制）。
 - **订阅制费用**：OpenCode Go 套餐只记录 token 用量，美元费用标 `unknown`，不做精确计费；Driver 与 Worker 的 token 分别累计展示（ResultCard 显示当前 attempt 的 Worker tokens）。
+- **S2 证据门禁边界**：L1 仅 bugfix，基线红/参考绿/flaky 降级规则如实记录；L2 需 `verificationLevel="l2"`，Test Author 默认同模型独立会话 T0（`models.testAuthor` 可换模型记 T1），hidden 门禁存 `~/.yf/gates/` 不进入 Worker；`project.yaml.riskPaths` 命中需人工 override；`yf attest` 不做远程 PR API/自动 push/签名；`verification.testSlimming` 默认关闭，仅 Vitest/Jest/Go，任何不确定回退全量且 on-merge 必须全量 `test` 通过才合并。
 - **无 `git push` / 自动改主分支**：合并只进入本地集成分支 `yf/integration/<runShort>`，需手动 `git merge` 到目标分支。
 - **依赖外部 CLI**：模型调用依赖 OpenCode Go 的 OpenAI 兼容端点；Codex Worker 依赖本机已安装并登录的 `codex` CLI（以及 Windows 沙箱可用）。
 

@@ -2229,6 +2229,38 @@ class ConvoySession {
       if (decision.action === "merge_override" && evidence.verdict !== "needs_review") {
         throw new UsageError(`merge_override 只适用于 needs_review 的结果（当前 verdict=${evidence.verdict}）。`);
       }
+      const slimming = this.#options.projectConfig.verification.testSlimming;
+      if (
+        evidence.verification.testSelection?.mode === "related" &&
+        slimming?.enabled === true &&
+        (slimming.fullTestPolicy ?? "on-merge") === "on-merge"
+      ) {
+        const fullTest = this.#options.projectConfig.commands.test;
+        if (fullTest && attemptRow.worktreePath) {
+          const gateResult = await runArgv(fullTest.argv, {
+            cwd: attemptRow.worktreePath,
+            env: scrubEnv(process.env),
+            timeoutMs: (fullTest.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
+            ...(this.#signal ? { signal: this.#signal } : {}),
+          });
+          if (gateResult.spawnError !== undefined || gateResult.timedOut || gateResult.exitCode !== 0) {
+            const at = nowIso();
+            const detail = `合并前全量 test 失败：${gateResult.spawnError ?? (gateResult.timedOut ? "超时" : `退出码 ${gateResult.exitCode ?? "null"}`)}`;
+            this.#flight.decisions.push({ at, by: "policy", type: "merge.failed", detail });
+            this.#ledger.withTransaction(() => {
+              this.#commit([
+                {
+                  runId: this.#runId,
+                  type: "merge.failed",
+                  payload: { attemptId: attemptRow.id, taskId: contract.taskId, reason: "full_test_failed", exitCode: gateResult.exitCode },
+                  createdAt: at,
+                },
+              ]);
+            });
+            return { stop: true, exitCode: 1 };
+          }
+        }
+      }
       const merge = this.#workspace.mergeAttemptIntoIntegration({
         runId: this.#runId,
         baseCommit: this.#baseCommit,

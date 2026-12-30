@@ -7,6 +7,7 @@ export * from "./intent-map.js";
 export * from "./convoy.js";
 export * from "./prompts.js";
 export * from "./repro.js";
+export * from "./test-selection.js";
 export * from "./test-author.js";
 export * from "./verifier.js";
 export * from "./worker.js";

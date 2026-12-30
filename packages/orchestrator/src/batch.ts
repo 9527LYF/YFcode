@@ -493,7 +493,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
       const attempt =
         result?.attempts.find((itemAttempt) => itemAttempt.id === evidence?.attemptId) ??
         result?.attempts.at(-1);
-      let state: InboxItemState;
+      let state: InboxItemState = "failed";
       let reason: string | undefined;
       let detail: string | undefined;
       let resultRef: string | undefined;
@@ -520,30 +520,57 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
       } else if (evidence?.verdict === "verified") {
         const branch = attempt?.branch ?? evidence.branch;
         const attemptId = attempt?.id ?? evidence.attemptId;
-        const merge = workspace.mergeAttemptIntoIntegration({
-          runId: batch.id,
-          baseCommit,
-          branch,
-          attemptId,
-        });
-        mergeInfo = {
-          ok: merge.ok,
-          conflict: merge.conflict,
-          integrationBranch: merge.integrationBranch,
-          ...(merge.mergeCommit ? { mergeCommit: merge.mergeCommit } : {}),
-          message: merge.message.slice(0, 2000),
-        };
-        if (merge.ok) {
-          state = "merged";
-          resultRef = merge.mergeCommit ?? evidence.id;
-          integrationBranch = merge.integrationBranch;
-          integrationWorktreePath = merge.integrationWorktreePath;
-          mergedItemIds.push(item.id);
-        } else {
-          state = "blocked";
-          reason = merge.conflict ? "merge_conflict" : "merge_failed";
-          detail = merge.message.slice(0, 2000);
-          notes.push(`条目 ${item.id} 合并失败（${reason}）：${merge.message.slice(0, 300)}`);
+        const slimming = options.projectConfig.verification.testSlimming;
+        let fullGateFailed = false;
+        if (
+          evidence.verification.testSelection?.mode === "related" &&
+          slimming?.enabled === true &&
+          (slimming.fullTestPolicy ?? "on-merge") === "on-merge"
+        ) {
+          const fullTest = options.projectConfig.commands.test;
+          if (fullTest && attempt?.worktreePath) {
+            const gateResult = await runArgv(fullTest.argv, {
+              cwd: attempt.worktreePath,
+              env: scrubEnv(process.env),
+              timeoutMs: (fullTest.timeoutSec ?? options.config.limits.commandTimeoutSec) * 1000,
+              ...(options.signal ? { signal: options.signal } : {}),
+            });
+            if (gateResult.spawnError !== undefined || gateResult.timedOut || gateResult.exitCode !== 0) {
+              fullGateFailed = true;
+              state = "blocked";
+              reason = "full_test_failed";
+              detail = `合并前全量 test 失败：${gateResult.spawnError ?? (gateResult.timedOut ? "超时" : `退出码 ${gateResult.exitCode ?? "null"}`)}`;
+              resultRef = evidence.id;
+              notes.push(`条目 ${item.id} 合并前全量 test 失败（full_test_failed）。`);
+            }
+          }
+        }
+        if (!fullGateFailed) {
+          const merge = workspace.mergeAttemptIntoIntegration({
+            runId: batch.id,
+            baseCommit,
+            branch,
+            attemptId,
+          });
+          mergeInfo = {
+            ok: merge.ok,
+            conflict: merge.conflict,
+            integrationBranch: merge.integrationBranch,
+            ...(merge.mergeCommit ? { mergeCommit: merge.mergeCommit } : {}),
+            message: merge.message.slice(0, 2000),
+          };
+          if (merge.ok) {
+            state = "merged";
+            resultRef = merge.mergeCommit ?? evidence.id;
+            integrationBranch = merge.integrationBranch;
+            integrationWorktreePath = merge.integrationWorktreePath;
+            mergedItemIds.push(item.id);
+          } else {
+            state = "blocked";
+            reason = merge.conflict ? "merge_conflict" : "merge_failed";
+            detail = merge.message.slice(0, 2000);
+            notes.push(`条目 ${item.id} 合并失败（${reason}）：${merge.message.slice(0, 300)}`);
+          }
         }
       } else if (evidence?.verdict === "needs_review") {
         state = "needs_you";
