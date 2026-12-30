@@ -153,4 +153,6 @@ export interface AgentLoopOptions {
   maxOutputTokens?: number;
   /** Stable conversation id for provider session routing; generated automatically when omitted. */
   sessionAffinity?: string;
+  /** Restored transcript (including the leading system message) for resumed sessions. */
+  initialMessages?: ModelMessage[];
 }

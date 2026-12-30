@@ -416,3 +416,28 @@ $ pnpm yf init --yes
 ## S2 收官
 
 S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repro、L2 Test Author/hidden gate/参考解探针/反作弊、IntentMap、Delivery Attestation、验证瘦身与合并前全量门禁；L0 旧行为兼容。L3/visual/benchmark/自动 push/建 PR/签名不在 S2。
+
+## S3.1 · CLI Agent Shell：Ink TUI、headless session、会话恢复与斜杠命令（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/orchestrator` 新增 headless `agent-shell.ts`（**CLI/TUI/未来 Web 共用核心**，不依赖 Ink/readline）：
+  - `AgentShellSession`：`subscribe` 事件流（state/user_message/assistant_delta/assistant_message/tool_started/tool_finished/tool_denied/approval_requested/approval_resolved/turn_started/turn_finished/notice/transcript_reset）、`send`、`followUp`、`steer`、`interrupt`、`respondApproval`、`newSession`、`resumeSession`、`setModel`、`save`、`getTranscript`、`handleSlash`；
+  - 审批桥：`ToolPolicy` ask → 发 `approval_requested` 事件 → UI `respondApproval` 决定并写审计事件；支持 `allow_once`/`allow_session`/`deny`，中断/取消时自动拒绝待审批；复用 `.yf/policy.yaml`；
+  - 会话持久化：`~/.yf/agent-sessions/<sessionId>.json`（version 1，messages/model/cwd/title/usage/turns，经 Redactor 脱敏）；`listAgentSessions/readAgentSession/saveAgentSession/transcriptFromMessages`；
+  - 本地命令：`/help` `/new` `/clear` `/sessions` `/resume <id|last>` `/model [id]` `/status` `/diff` `/exit`；`workingTreeSummary` 与 git 分支读取。
+- `@yfcode/engine`：`AgentLoopOptions.initialMessages`（恢复完整 transcript）与 `AgentLoop.setModel()`（回合间切换模型）；`@yfcode/core` `YfPaths.agentSessionsDir`。
+- `@yfcode/cli` 新增 Ink/React TUI（`apps/cli/src/tui/AgentShellApp.tsx` + `utils.ts`）：
+  - 状态栏（YFcode/运行状态/仓库/分支/模型/session/tokens）、历史区（user/assistant/tool cards/notices）、实时流式回复与工具 spinner、审批面板（[a]/[s]/[d]，危险命令/复合命令安全语义与 CLI 审批一致）、固定输入框与 footer 提示；
+  - 输入：多行（Ctrl+J / Shift+Enter）、光标左右/Home-End、删除、↑↓ 历史（持久化 `~/.yf/history`）、Tab 补全斜杠命令与 `@文件`（忽略 .git/node_modules 等）；
+  - 运行中 Enter 走 followUp 插话（同一回合继续处理），Esc/Ctrl+C 中断当前回合并拒绝待审批；空闲 Ctrl+C 清空输入，再按退出；`/new` `/resume` 清屏重建历史；
+  - 适配器命令：`/runs [runId] [-v]`、`/todo`、`/inbox [batchId]`、`/attest <attemptId> [--json]` 复用既有 CLI 实现；`/run <goal>` / `/convoy <goal>` 离开 Ink Shell 后启动现有 Convoy 流程并在结束后返回。
+- CLI 入口：`yf` 无参数或 `yf chat [goal...]` 进入 Agent Shell；`--continue` 恢复本仓库最近会话、`--resume <id|last>` 恢复指定会话、`--model <id>` 覆盖模型；非 TTY 无目标 fail-closed（清晰错误），带目标回退 `yf solo` 一次性执行；既有 `yf solo`/`yf run`/`resume`/`runs`/`diff`/`policy`/`todo`/`inbox`/`attest` 全部保留兼容。
+- 依赖：CLI 新增 `ink`/`react`，开发依赖 `ink-testing-library`/`@types/react`；`tsconfig` 支持 TSX。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：41 个测试文件、**247 通过 / 1 跳过**（248）。
+- `packages/orchestrator/test/agent-shell.test.ts` 5 个用例：流式事件/工具/usage/持久化；审批放行与中断拒绝；运行中 followUp 在同一回合继续；慢流式中断后 session 可复用；恢复 transcript/模型切换/slash 命令/new/resume/exit。
+- `apps/cli/test/tui.test.ts` 5 个用例：斜杠/`@文件`补全、审批键安全映射与参数摘要；Ink 组件渲染并发送消息收到流式回复、`/help`；审批面板显示并 `[a]` 后回合继续；非 TTY 无目标报 UsageError。
+- **真实 Windows 终端 smoke（`yf-s3-smoke-1`，OpenCode Go DeepSeek V4.1 Flash）**：`yf chat` 启动 Ink TUI → 输入中文消息 → 真实流式回复 `CLI_OK`，状态栏显示模型/session/`1540/5 tok` → `/exit` 正常退出；生成 `session_da548ece1fa4.json`（3 messages/1 turn/1540 in/5 out）；`yf chat --continue` 恢复显示历史消息、模型、session、tokens，且 `/exit` 正常退出。

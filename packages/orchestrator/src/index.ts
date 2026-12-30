@@ -1,4 +1,5 @@
 export * from "./cards.js";
+export * from "./agent-shell.js";
 export * from "./attestation.js";
 export * from "./briefing.js";
 export * from "./batch.js";

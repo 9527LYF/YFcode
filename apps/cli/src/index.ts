@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { UsageError, YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
+import { runChatCommand } from "./commands/chat.js";
 import { runAttestCreate, runAttestVerify } from "./commands/attest.js";
 import { runDiff } from "./commands/diff.js";
 import { runInboxList, runInboxShow, runInboxStart } from "./commands/inbox.js";
@@ -35,6 +36,31 @@ export function createProgram(): Command {
       const result = await runInit({ cwd: globals.cwd, yes: options.yes });
       process.exitCode = result.exitCode;
     });
+
+  program
+    .command("chat [goal...]")
+    .description("交互式 Agent Shell（Ink TUI）：流式对话、工具卡片、审批面板、会话恢复与斜杠命令")
+    .option("--continue", "恢复当前仓库最近一次 Agent Shell 会话", false)
+    .option("--resume <id>", "恢复指定会话 id（或 last）")
+    .option("--model <id>", "覆盖模型 id")
+    .action(
+      async (
+        goalParts: string[],
+        options: { continue?: boolean; resume?: string; model?: string },
+        command: Command,
+      ) => {
+        const globals = command.optsWithGlobals<GlobalOptions>();
+        const goal = goalParts.join(" ").trim();
+        const result = await runChatCommand({
+          cwd: globals.cwd,
+          ...(goal.length > 0 ? { goal } : {}),
+          ...(options.continue ? { continue: true } : {}),
+          ...(options.resume ? { resume: options.resume } : {}),
+          ...(options.model ? { model: options.model } : {}),
+        });
+        process.exitCode = result.exitCode;
+      },
+    );
 
   program
     .command("solo [goal...]")
@@ -250,6 +276,13 @@ export function createProgram(): Command {
         ...(options.out ? { out: options.out } : {}),
       });
     });
+
+  // `yf` with no subcommand enters the default interactive Agent Shell.
+  program.action(async (_options: unknown, command: Command) => {
+    const globals = command.opts<GlobalOptions>();
+    const result = await runChatCommand({ cwd: globals.cwd });
+    process.exitCode = result.exitCode;
+  });
 
   return program;
 }

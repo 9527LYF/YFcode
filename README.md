@@ -31,6 +31,7 @@
 
 | 命令 | 作用 | 选项 |
 |---|---|---|
+| `yf` / `yf chat [goal...]` | **交互式 Agent Shell**（Ink TUI）：流式对话、工具卡片、审批面板、历史/补全、会话恢复与斜杠命令；带 goal 时先自动发送并保持交互 | `--continue` 恢复本仓库最近会话；`--resume <id\|last>`；`--model <id>` |
 | `yf init` | 初始化仓库：确保 git 仓库并生成 `.yf/project.yaml` | `--yes` 跳过交互确认，直接写入配置 |
 | `yf solo [goal...]` | Solo 模式：原生 Agent（Worker 座位）在当前仓库就地编码，逐工具审批 | `--model <id>` 覆盖模型；不带 `goal` 时进入交互式多轮 REPL（`/new` 新会话、`/exit` 退出） |
 | `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同（可含预授权信封），Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（`native` 或 `codex`）；`--model <id>` 覆盖 Driver 模型 |
@@ -55,6 +56,8 @@
 
 ```bash
 pnpm yf init --yes
+pnpm yf                 # 进入交互式 Agent Shell
+pnpm yf chat --continue
 pnpm yf solo "修复 xxx 的失败测试"
 pnpm yf solo
 pnpm yf run "修某个测试" --worker native
@@ -69,6 +72,12 @@ pnpm yf todo list
 pnpm yf inbox start --budget-minutes 30 --worker native
 pnpm yf inbox show <batchId>
 ```
+
+### Agent Shell 快捷键与斜杠命令
+
+- 输入：`Enter` 发送，`Ctrl+J` / `Shift+Enter` 换行，`Tab` 补全斜杠命令或 `@文件`，`↑/↓` 历史，`←/→` 光标；运行中 `Enter` 插话（followUp），`Esc` / `Ctrl+C` 中断当前回合，空闲 `Ctrl+C` 清空输入、连按两次退出。
+- 斜杠命令：`/help`、`/new`、`/sessions`、`/resume <id|last>`、`/model [id]`、`/status`、`/diff`、`/runs [runId] [-v]`、`/todo`、`/inbox [batchId]`、`/attest <attemptId> [--json]`、`/run <goal>`（离开 Shell 启动 Convoy）、`/clear`、`/exit`。
+- 会话保存在 `~/.yf/agent-sessions/<sessionId>.json`（脱敏）；历史输入在 `~/.yf/history`。非 TTY 下无目标进入会报清晰错误，带目标回退 `yf solo` 一次性执行。
 
 > 说明：模型调用走 OpenAI 兼容的 `ModelGateway`，默认 provider 为 OpenCode Go（默认模型 `deepseek-v4.1-flash`）；需要设置环境变量 `OPENCODE_API_KEY`，或在 `~/.yf/config.yaml` 的 `provider.openai-compatible.apiKey` 中填写（见 `packages/core/src/config.ts`）。未实现的命令/特性不在本文档承诺范围内。
 

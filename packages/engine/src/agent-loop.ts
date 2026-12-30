@@ -41,7 +41,7 @@ function firstLine(text: string, maxLength = 160): string {
  */
 export class AgentLoop {
   readonly #gateway: AgentLoopOptions["gateway"];
-  readonly #model: string;
+  #model: string;
   readonly #systemPrompt: string;
   readonly #tools: ToolDefinition[];
   readonly #toolSchemas: ModelToolSchema[];
@@ -90,11 +90,21 @@ export class AgentLoop {
     this.#maxToolContentChars = options.maxToolContentChars ?? DEFAULT_MAX_TOOL_CONTENT_CHARS;
     this.#maxOutputTokens = options.maxOutputTokens;
     this.#sessionAffinity = options.sessionAffinity ?? createSessionAffinity();
-    this.#messages = [{ role: "system", content: this.#systemPrompt }];
+    this.#messages =
+      options.initialMessages && options.initialMessages.length > 0
+        ? options.initialMessages.map((message) => ({ ...message }))
+        : [{ role: "system", content: this.#systemPrompt }];
   }
 
   get model(): string {
     return this.#model;
+  }
+
+  setModel(model: string): void {
+    const trimmed = model.trim();
+    if (trimmed.length === 0) throw new UsageError("模型 id 不能为空");
+    if (this.#running) throw new UsageError("AgentLoop 正在运行中，不能在回合中切换模型");
+    this.#model = trimmed;
   }
 
   get systemPrompt(): string {
