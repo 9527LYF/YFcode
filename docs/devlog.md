@@ -171,3 +171,36 @@ $ pnpm yf init --yes
   2. `yf resume run_05c534527941 --model minimax-m3.1-flash`：CLI 从 FlightState 直接恢复待决策的 ResultCard（未调用旧模型）；用户输入 `r` 并填写原因"请给 src/calc.js 中的 add 函数补充一段简短的 JSDoc 注释说明参数与返回值，然后重新验证测试通过。" → 记录 `brain.switched: deepseek-v4.1-flash → minimax-m3.1-flash` 与 `decision.rework` → 全新 Driver B 会话（minimax-m3.1-flash）读取 FlightState 简报后调用 `evidence_read`/`repo_read`/`task_dispatch(feedback=…)` → 原生 Worker 添加 7 行 JSDoc 并保留加法实现 → 验证 `test` exit 0（199ms，范围检查通过）→ ResultCard verified（evidence_c005f0db4998，tokens 15168/686）→ 用户 `m` 合并到 `yf/integration/05c5`，Run 完成。
   3. `yf runs show run_05c534527941` 实测输出：`FlightState: phase=completed · brain=minimax-m3.1-flash`；`Driver 会话: session_db61232901d1 (deepseek-v4.1-flash) → session_76f6f3a55495 (minimax-m3.1-flash)`；决策含 `brain.switched`、两次 `task.dispatched`/`task.settled`、`decision.rework`、`decision.accepted`；事件时间线含 `brain.switched`、`driver.session_started`（resumed=false 与 resumed=true 各一次）、attempt 1（+1 −1）与 attempt 2（+7 −1）两份证据。
 - 结论：招牌能力"可换脑续驾 + 驾驶员不碰代码"已由真实双模型跑通；账本可完整回放两个模型会话的交接。
+
+## M6 · 加固、自举验收与收尾（2026-12-30）— 完成
+
+**加固与体验修改**
+
+- **取消/中断（SIGINT）**：`yf solo` 与 `yf run`/`yf resume` 接入 `SIGINT` → `AbortController`；取消信号贯穿 `ConvoySession` → Driver AgentLoop 模型请求/工具、Native Worker、Codex 子进程（杀进程树）、验证命令与 setup 子进程（`runArgv`），Run 标记 `cancelled` 并保留账本与工作树。新增测试：Codex runner abort → `cancelled`；orchestrator 信号在 Worker 中触发 → 工具收口、attempt 记 error evidence、Run cancelled；另有 AgentLoop/工具取消与 shell 进程树超时的既有测试。
+- **密钥脱敏闭环**：`Ledger` 新增可选 `Redactor`（`new Ledger(dbFile, { redactor })`），事件 payload 与 runs/tasks/attempts 投影字段写入前脱敏；orchestrator 构造 Ledger 时始终传入。测试：完整 Convoy 运行（goal、Driver/Worker 输出均含 canary）后递归扫描 `~/.yf` 下 DB/WAL、artifacts、sessions 全文件均不含 canary，且事件与 run 行含 `[REDACTED]`；Ledger 单元测试直接查 SQLite 行确认。
+- **Codex/工具大输出截断**：`CodexEventAccumulator` 对 `agent_message` 的会话日志副本截断到 4000 字符（完整输出保留在 raw artifact，`lastAgentMessage` 仍保留完整供最终 summary 取尾部 4000）；Adapter 观察者命令预览 160 字符；CLI 工具行命令/路径/模式截断 140 字符；Codex/adapter 原始 stdout/stderr 继续全量入 artifact。
+- **健壮性**：Ledger 打开失败（路径是目录等）返回可读 `RuntimeError`（含路径）；`runArgv`/`runShellCommand` 超时或取消时 `exitCode` 规范为 `null`（不把 taskkill 退出码当命令退出码）；空模型响应（无文本、无工具调用）安全结束为 `completed/text=""` 并记 `model.response`，不崩溃不编造；非法工具参数/未知工具/危险命令/EOF fail-closed 回归保持通过。
+- **体验**：新增 `yf runs show <runId> --verbose` 显示完整事件 payload；`ModelGateway` 对限流/5xx/4xx 错误补充"原因 + 下一步"提示；卡片配合命令截断避免刷屏。
+
+**测试与验收**
+
+- `pnpm typecheck` 通过；`pnpm test`：28 个测试文件、**191 通过 / 1 跳过**（192；跳过的只是 POSIX-only 进程树用例）。M6 新增 8 个回归用例（Ledger 脱敏、Ledger 不可打开、runArgv 超时、AgentLoop 空响应、Codex 大 agent_message 截断、Codex abort、orchestrator 信号取消、canary 全文件扫描）+ `runs show --verbose` 断言。
+- **骨架 DoD（§0.1 四条硬标准）对照**：
+  1. `yf solo` 真实小改动 + diff + 被拒越界/危险操作：M2 真实 smoke 在临时仓库创建 `note.txt` 并读回（diff 统计正确）；危险命令/越界/symlink/EOF 拒绝由 `policy.test.ts`、`approval.test.ts`、`solo.test.ts` 覆盖；真实运行中 `[s]` 复合命令降级为"本次允许一次"亦已验证。
+  2. `yf run --worker native` 真实任务 → verified → 合并：M3 自举让真实 Driver（DeepSeek V4.1 Flash）+ Native Worker 创建根 `README.md`，验证 `pnpm test`+`pnpm typecheck` 全绿，合并入 main（`1591b86`）；M5 的 `yf-real-resume` 再次通过。
+  3. `yf run --worker codex` 真实任务 → verified → 合并：M4 自举让 Codex 0.180.0 创建 `.gitattributes`，独立验证全绿并合并入 main（`75b3c7a`）。
+  4. `yf resume --model` 换脑续跑 + `brain.switched`：M5 真实 smoke `deepseek-v4.1-flash` → `minimax-m3.1-flash` 打回重做并合并（`run_05c534527941`），`yf runs show` 展示两段 Driver 会话与 `brain.switched`。
+  5. Driver 写文件被代码拒绝的记录：`convoy.test.ts` 与 `resume.test.ts` 角色纯度回归（恶意 `write_file`/`edit_file`/`bash`/`read_file` 全部 `tool.rejected`，主检出字节不变）及 Driver 只读工具表断言；真实运行中 Driver 也从未获得写/执行工具。
+
+**S1 候选（按真实痛点排序，供下一轮决策）**
+
+1. **worktree setup 缓存/依赖复用**：每个 attempt 都重新 `pnpm install`（M3/M4 自举与 M5 重做均重复安装），是当前车队最大的固定耗时；需要 setup 缓存的 key（lockfile hash + 工具链）、共享 store 硬链接/只读复用与失效策略。
+2. **Diff 可见性与合并前审查**：`ResultCard` 目前只有改动统计与证据，M3/M4 真实 Driver 都指出无法逐行核对改动内容；应提供 `yf diff <attemptId>` / 卡片内 diff 摘要或可翻页审查、`evidence.diffRef` 直接打开。
+3. **审批摩擦 + 任务收件箱（预授权权限信封）**：Solo/Worker 对复合命令与带选项命令几乎每次都要人工确认，Codex 非交互下没有审批桥；要兑现"离开-回来收 BatchReport"，需要合同级预授权信封（允许改 lockfile/联网/特定命令）+ Inbox 批量与 `needs_you` 跳过；这是 v4 S1 主线。
+4. **失败自动处理与换人**：当前 Worker 失败/超时/越界只产生 error/needs_review 证据，靠人工打回或放弃；S1 增加可配置自动重试一次、按候选顺序换 Worker、回退 Native，并在 `runs show` 给出失败摘要与下一步建议。
+5. **成本与上下文预算**：M3/M4 真实 Driver 单任务 tokens 可达 20 万+（只读调研多个文件），当前只记录不限制、ResultCard 只显示 Worker tokens；S1 加总预算/Driver token 计程表、上下文裁剪与超预算暂停。
+6. **验证深度（L1/内容门禁）**：`.gitattributes` 这类任务现有测试全绿但不校验新增内容；S1/S2 引入 Driver 规划期最小 repro/内容断言（L1）与 IntentMap/Verified PR（S2 战略必保）。
+7. **Codex Worker 增强**：接入 `codex app-server` 做运行中审批/steer/可中断，或至少对沙箱回环失败给出显式提示；保留 stdin prompt 与 `codexChildEnv` 清理。
+8. **更多异构入口与界面**：Claude Code 适配器/ACP、外部 Brain（MCP/CLI 桥）、Web Crew Chat 驾驶舱、更多预授权工作区明细等，按用户反馈在 S2–S4 推进。
+
+**已知限制**汇总见根 `README.md`「已知限制（骨架阶段）」；R1/R3 实测见 `docs/adr/0003-opencode-go-and-codex-windows-findings.md`。骨架阶段（M0–M6）至此完成，后续进入 S1，按上述真实痛点排序取用。

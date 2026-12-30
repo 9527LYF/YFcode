@@ -36,6 +36,7 @@ export interface ResumeCommandOptions {
   callbacks?: Partial<ConvoyCallbacks>;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
+  signal?: AbortSignal;
 }
 
 export interface ResumeCommandResult {
@@ -72,6 +73,18 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
     askUser: options.callbacks?.askUser ?? defaultAskUser(prompter, write),
   };
 
+  const controller = new AbortController();
+  const onSigint = (): void => {
+    if (!controller.signal.aborted) {
+      controller.abort();
+      write("\n收到中断信号（SIGINT），正在停止当前模型请求/子进程，并保留已有账本与工作树…\n");
+    }
+  };
+  process.on("SIGINT", onSigint);
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
   try {
     write(`YFcode Resume · Run ${options.runId}${options.model ? ` · 目标 Driver 模型 ${options.model}` : " · 沿用原 Driver 模型"}\n`);
     const result = await runConvoyResume({
@@ -87,6 +100,7 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
       callbacks,
       observerFor,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      signal: controller.signal,
     });
     write("\n");
     if (result.status === "completed") {
@@ -101,6 +115,7 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
     }
     return { exitCode: result.exitCode, runId: result.runId };
   } finally {
+    process.off("SIGINT", onSigint);
     if (ownsPrompter) prompter?.close();
   }
 }

@@ -43,6 +43,8 @@ export interface RunCommandOptions {
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   /** Test hook: override the codex executable used by the default codex worker runner. */
   codexCommand?: string;
+  /** Optional external cancellation signal (tests); SIGINT is wired to the same signal in interactive use. */
+  signal?: AbortSignal;
 }
 
 export interface RunCommandResult {
@@ -68,11 +70,12 @@ export function createCliObserver(role: "driver" | "worker", write: (chunk: stri
         textOpen = false;
       }
       const args = call.arguments as Record<string, unknown>;
+      const truncate = (value: string, max = 140): string => (value.length > max ? `${value.slice(0, max)}…` : value);
       let detail = "";
-      if (typeof args.command === "string") detail = `: ${args.command}`;
-      else if (typeof args.path === "string") detail = ` ${args.path}`;
+      if (typeof args.command === "string") detail = `: ${truncate(args.command.replace(/\s+/g, " "))}`;
+      else if (typeof args.path === "string") detail = ` ${truncate(args.path)}`;
       else if (typeof args.taskId === "string") detail = ` task=${args.taskId}`;
-      else if (typeof args.pattern === "string") detail = ` ${args.pattern}`;
+      else if (typeof args.pattern === "string") detail = ` ${truncate(args.pattern)}`;
       write(`\n[${label}] ⚙ ${call.name}${detail}\n`);
     },
     onToolFinished: (info) => {
@@ -211,6 +214,18 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
     askUser: options.callbacks?.askUser ?? defaultAskUser(prompter, write),
   };
 
+  const controller = new AbortController();
+  const onSigint = (): void => {
+    if (!controller.signal.aborted) {
+      controller.abort();
+      write("\n收到中断信号（SIGINT），正在停止当前模型请求/子进程，并保留已有账本与工作树…\n");
+    }
+  };
+  process.on("SIGINT", onSigint);
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
   try {
     write(`YFcode Convoy · Driver 模型 ${driverModel} · 目录 ${cwd}\n`);
     const result = await runConvoy({
@@ -228,6 +243,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
       callbacks,
       observerFor,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      signal: controller.signal,
     });
     write("\n");
     if (result.status === "completed") {
@@ -242,6 +258,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
     }
     return { exitCode: result.exitCode, runId: result.runId };
   } finally {
+    process.off("SIGINT", onSigint);
     if (ownsPrompter) prompter?.close();
   }
 }

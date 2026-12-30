@@ -201,6 +201,7 @@ export interface RunHarnessOptions {
   extraWorkerRunners?: Partial<Record<"native" | "codex", WorkerRunner>>;
   codexCommand?: string;
   codexTimeoutSec?: number;
+  signal?: AbortSignal;
   goal?: string;
 }
 
@@ -246,6 +247,7 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     redactor: fixture.redactor,
     callbacks,
     ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
     ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
   };
   const result = await runConvoy(runOptions);

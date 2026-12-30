@@ -1,11 +1,12 @@
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EventType } from "@yfcode/contracts";
 import {
   Ledger,
+  Redactor,
   RuntimeError,
   type AttemptRow,
   type RunRow,
@@ -229,5 +230,42 @@ describe("Ledger transactions and projections", () => {
     raw.close();
     expect(() => new Ledger(dbFile)).toThrowError(RuntimeError);
     expect(() => new Ledger(dbFile)).toThrow(/schema 版本/);
+  });
+
+  it("redacts secrets in event payloads and projections before they reach SQLite", () => {
+    const dbFile = tempDb();
+    const canary = "sk-canary-secret-123";
+    const redactor = new Redactor().register(canary);
+    const ledger = new Ledger(dbFile, { redactor });
+    ledger.withTransaction(() => {
+      ledger.appendEvents([{ runId: "run_1", type: "run.created", payload: { goal: `use key ${canary}`, nested: { header: `Bearer ${canary}` } } }]);
+      ledger.upsertRun({ ...sampleRun(), goal: `goal with ${canary}` });
+      ledger.upsertTask(sampleTask());
+      ledger.upsertAttempt(sampleAttempt());
+    });
+    const events = ledger.listEvents();
+    expect(JSON.stringify(events)).not.toContain(canary);
+    expect(events[0]?.payload.goal).toContain("[REDACTED]");
+    expect(ledger.getRun("run_1")?.goal).toContain("[REDACTED]");
+    ledger.close();
+    const raw = new Database(dbFile, { readonly: true });
+    const eventRows = raw.prepare("SELECT payload_json FROM events").all() as Array<{ payload_json: string }>;
+    const runRows = raw.prepare("SELECT goal FROM runs").all() as Array<{ goal: string }>;
+    raw.close();
+    expect(JSON.stringify(eventRows)).not.toContain(canary);
+    expect(JSON.stringify(runRows)).not.toContain(canary);
+  });
+
+  it("throws a readable RuntimeError when the ledger path cannot be opened as a database", () => {
+    const dbFile = tempDb();
+    mkdirSync(dbFile);
+    try {
+      new Ledger(dbFile);
+      expect.unreachable("expected Ledger to throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(RuntimeError);
+      expect((error as RuntimeError).message).toContain("无法打开事件账本");
+      expect((error as RuntimeError).message).toContain(dbFile);
+    }
   });
 });

@@ -287,6 +287,17 @@ describe("AgentLoop", () => {
     expect(sessionLog.readAll().some((event) => event.type === "turn.error")).toBe(true);
   });
 
+  it("handles an empty model response without crashing or fabricating content", async () => {
+    const gateway = new ScriptedGateway([[{ type: "finish", reason: "stop" }]]);
+    const loop = makeLoop(gateway);
+    const result = await loop.runTurn("空响应");
+    expect(result).toMatchObject({ status: "completed", text: "", steps: 1, usage: { inputTokens: 0, outputTokens: 0 } });
+    expect(loop.messages.map((message) => message.role)).toEqual(["system", "user"]);
+    const response = sessionLog.readAll().find((event) => event.type === "model.response");
+    expect(response).toBeDefined();
+    expect((response?.payload as { finishReason: string; text: string })).toMatchObject({ finishReason: "stop", text: "" });
+  });
+
   it("truncates oversized tool results and stores the full content as an artifact", async () => {
     const bigTool: ToolDefinition = {
       name: "big",

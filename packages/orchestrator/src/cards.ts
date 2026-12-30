@@ -96,14 +96,14 @@ export function renderResultCard(input: ResultCardInput): string {
   return lines.join("\n");
 }
 
-function eventSummary(event: EventRecord): string {
+function eventSummary(event: EventRecord, verbose: boolean): string {
   let text: string;
   try {
     text = JSON.stringify(event.payload);
   } catch {
     text = String(event.payload);
   }
-  return shorten(text, 140);
+  return verbose ? text : shorten(text, 140);
 }
 
 export function renderRunList(runs: readonly RunRow[]): string {
@@ -132,7 +132,8 @@ export interface RunShowInput {
   events: EventRecord[];
 }
 
-export function renderRunShow(input: RunShowInput): string {
+export function renderRunShow(input: RunShowInput, options: { verbose?: boolean } = {}): string {
+  const verbose = options.verbose === true;
   const { run, flight } = input;
   const lines: string[] = [
     rule(`Run ${run.id}`),
@@ -203,7 +204,7 @@ export function renderRunShow(input: RunShowInput): string {
 
   lines.push("", ` 事件时间线 (${input.events.length}):`);
   for (const event of input.events) {
-    lines.push(`  #${event.seq} ${event.createdAt} ${event.type} ${eventSummary(event)}`);
+    lines.push(`  #${event.seq} ${event.createdAt} ${event.type} ${eventSummary(event, verbose)}`);
   }
   return lines.join("\n");
 }

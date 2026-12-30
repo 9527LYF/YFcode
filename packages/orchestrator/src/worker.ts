@@ -18,6 +18,7 @@ export interface WorkerRunInput {
   branch: string;
   baseCommit: string;
   feedback?: string;
+  signal?: AbortSignal;
 }
 
 export type WorkerOutcomeStatus = "done" | "failed" | "cancelled" | "interrupted";
@@ -128,7 +129,7 @@ export class NativeWorkerRunner implements WorkerRunner {
       maxSteps: options.maxSteps,
     });
 
-    const result = await loop.runTurn("请按任务合同完成工作。");
+    const result = await loop.runTurn("请按任务合同完成工作。", input.signal ? { signal: input.signal } : {});
     const durationMs = Date.now() - startedAt;
     const tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
     sessionLog.append("session.closed", { status: result.status });

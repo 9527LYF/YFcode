@@ -193,6 +193,6 @@ export function runArgv(argv: readonly string[], options: ArgvRunOptions): Promi
     child.once("error", (error: NodeJS.ErrnoException) => {
       finish({ exitCode: null, spawnError: error.message });
     });
-    child.once("close", (code: number | null) => finish({ exitCode: code }));
+    child.once("close", (code: number | null) => finish({ exitCode: timedOut || aborted ? null : code }));
   });
 }

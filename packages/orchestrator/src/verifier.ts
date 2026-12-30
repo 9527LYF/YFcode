@@ -19,6 +19,7 @@ export interface VerifyAttemptInput {
   workspace: GitWorkspace;
   artifacts: ArtifactStore;
   defaultCommandTimeoutSec: number;
+  signal?: AbortSignal;
 }
 
 const TAIL_CHARS = 2000;
@@ -85,6 +86,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
         cwd: envelope.worktreePath,
         env: scrubEnv(process.env),
         timeoutMs,
+        ...(input.signal ? { signal: input.signal } : {}),
       });
       const logRef = input.artifacts.put(
         commandLogText(command.argv, result.exitCode, result.timedOut, result.aborted, result.durationMs, result.stdout, result.stderr),
@@ -102,6 +104,10 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       commands.push(commandResult);
       if (result.spawnError !== undefined) {
         infraError = `无法启动验证命令 ${name}（${command.argv.join(" ")}）: ${result.spawnError}`;
+        break;
+      }
+      if (input.signal?.aborted) {
+        infraError = "验证被取消（收到中断信号）";
         break;
       }
     }

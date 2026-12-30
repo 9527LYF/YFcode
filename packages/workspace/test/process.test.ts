@@ -39,6 +39,18 @@ describe("runArgv", () => {
     expect(result.spawnError).toBeTruthy();
   });
 
+  it("enforces a timeout on long-running argv processes and reports timedOut", async () => {
+    const started = Date.now();
+    const result = await runArgv([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+      cwd: process.cwd(),
+      timeoutMs: 300,
+    });
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBeNull();
+    expect(result.spawnError).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(8000);
+  });
+
   it.runIf(isWindows)("resolves Windows .cmd shims such as pnpm", async () => {
     const result = await runArgv(["pnpm", "--version"], { cwd: process.cwd(), timeoutMs: 20_000 });
     expect(result.spawnError).toBeUndefined();

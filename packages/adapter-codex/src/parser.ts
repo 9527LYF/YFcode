@@ -174,7 +174,9 @@ export class CodexEventAccumulator {
       case "agent_message": {
         const text = typeof item.text === "string" ? item.text : "";
         if (kind === "item.completed" && typeof item.text === "string") this.lastAgentMessage = text;
-        return this.#push({ ...base, text, summary: `agent_message: ${shorten(text, 120)}` });
+        // Keep the session-log copy bounded; the complete raw stdout is always stored as an artifact.
+        const loggedText = text.length > 4000 ? `${text.slice(0, 4000)}…[已截断，完整内容见 codex 原始日志 artifact]` : text;
+        return this.#push({ ...base, text: loggedText, summary: `agent_message: ${shorten(text, 120)}` });
       }
       case "reasoning": {
         const text = typeof item.text === "string" ? item.text : "";

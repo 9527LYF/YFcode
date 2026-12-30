@@ -78,4 +78,16 @@ describe("CodexEventAccumulator", () => {
     expect(acc.events.some((event) => event.kind === "turn.failed" && event.isError === true)).toBe(true);
     expect(acc.lastAgentMessage).toBeUndefined();
   });
+
+  it("keeps huge agent messages out of the normalized event/log copy while preserving the final message", () => {
+    const huge = `开头-${"x".repeat(20000)}-结尾`;
+    const acc = new CodexEventAccumulator();
+    acc.consumeLine(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: huge } }));
+    expect(acc.lastAgentMessage).toBe(huge);
+    const event = acc.events[0]!;
+    expect(event.text!.length).toBeLessThan(4200);
+    expect(event.text).toContain("已截断");
+    expect(event.text).toContain("开头-");
+    expect(event.summary.length).toBeLessThan(200);
+  });
 });

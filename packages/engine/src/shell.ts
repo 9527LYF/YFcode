@@ -186,6 +186,6 @@ export function runShellCommand(options: ShellRunOptions): Promise<ShellRunResul
       options.signal?.removeEventListener("abort", onAbort);
       reject(error);
     });
-    child.once("close", (code) => finish(code));
+    child.once("close", (code) => finish(timedOut || aborted ? null : code));
   });
 }

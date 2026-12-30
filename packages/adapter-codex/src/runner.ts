@@ -16,6 +16,7 @@ export interface CodexRunInput {
   branch: string;
   baseCommit: string;
   feedback?: string;
+  signal?: AbortSignal;
 }
 
 export interface CodexRunnerOutcome {
@@ -135,6 +136,11 @@ export class CodexWorkerRunner {
       sessionLog.append("session.closed", { status: "failed", error: message });
       return { status: "failed", summary: message, sessionId, durationMs: Date.now() - startedAt, error: message };
     }
+    if (input.signal?.aborted) {
+      const message = "Codex 执行被取消（收到中断信号）";
+      sessionLog.append("session.closed", { status: "cancelled", cancelled: true, error: message });
+      return { status: "cancelled", summary: message, sessionId, ...(workerVersion ? { workerVersion } : {}), durationMs: Date.now() - startedAt, error: message };
+    }
 
     const prompt = buildCodexPrompt(input.contract, input.feedback);
     const args = [
@@ -155,9 +161,11 @@ export class CodexWorkerRunner {
     return await new Promise<CodexRunnerOutcome>((resolve) => {
       let settled = false;
       let timedOut = false;
+      let cancelled = false;
       let spawnError: string | undefined;
       let timeoutTimer: NodeJS.Timeout | undefined;
       let killTimer: NodeJS.Timeout | undefined;
+      let onAbort: (() => void) | undefined;
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       const decoder = new StringDecoder("utf8");
@@ -185,6 +193,7 @@ export class CodexWorkerRunner {
         settled = true;
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (killTimer) clearTimeout(killTimer);
+        if (onAbort) input.signal?.removeEventListener("abort", onAbort);
         for (const event of accumulator.finish()) dispatch(event);
 
         const rawStdout = Buffer.concat(stdoutChunks).toString("utf8");
@@ -200,7 +209,11 @@ export class CodexWorkerRunner {
         let status: CodexRunnerOutcome["status"] = "done";
         let summary = accumulator.lastAgentMessage?.trim() ?? "";
         let error: string | undefined;
-        if (timedOut) {
+        if (cancelled) {
+          status = "cancelled";
+          error = "Codex 执行被取消（收到中断信号）";
+          summary = summary.length > 0 ? summary : error;
+        } else if (timedOut) {
           status = "failed";
           error = `Codex 执行超时（${this.#timeoutMs}ms），已终止进程树`;
           summary = summary.length > 0 ? summary : error;
@@ -276,6 +289,13 @@ export class CodexWorkerRunner {
       } catch {
         // Ignore write failures; the exit code / error event decides the outcome.
       }
+      onAbort = (): void => {
+        cancelled = true;
+        killProcessTree(child.pid, child);
+        killTimer = setTimeout(() => finalize(null), 1500);
+        killTimer.unref?.();
+      };
+      input.signal?.addEventListener("abort", onAbort, { once: true });
 
       child.stdout?.on("data", (chunk: Buffer) => {
         stdoutChunks.push(chunk);

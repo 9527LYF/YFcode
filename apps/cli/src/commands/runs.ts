@@ -7,6 +7,7 @@ export interface RunsOptions {
   env?: NodeJS.ProcessEnv;
   paths?: YfPaths;
   write?: (chunk: string) => void;
+  verbose?: boolean;
 }
 
 function samePath(a: string, b: string): boolean {
@@ -45,7 +46,7 @@ export function runRunsShow(runId: string, options: RunsOptions): number {
     if (!input) {
       throw new RuntimeError(`未找到 Run: ${runId}`, { hint: "用 yf runs 查看已有 Run。" });
     }
-    write(`${renderRunShow(input)}\n`);
+    write(`${renderRunShow(input, { verbose: options.verbose === true })}\n`);
     return 0;
   } finally {
     ledger.close();

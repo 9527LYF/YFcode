@@ -73,9 +73,10 @@ export function createProgram(): Command {
   runsCommand
     .command("show <runId>")
     .description("查看某个 Run 的状态、证据与事件时间线")
-    .action((runId: string, _options: unknown, command: Command) => {
+    .option("-v, --verbose", "显示完整事件 payload（不截断摘要）", false)
+    .action((runId: string, options: { verbose?: boolean }, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
-      process.exitCode = runRunsShow(runId, { cwd: globals.cwd });
+      process.exitCode = runRunsShow(runId, { cwd: globals.cwd, verbose: options.verbose === true });
     });
 
   program

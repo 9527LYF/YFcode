@@ -100,6 +100,7 @@ export function classifyModelError(error: unknown, signal?: AbortSignal): ModelE
       retryable: true,
       statusCode: status,
       cause: error,
+      hint: "已自动退避重试；若持续限流，请稍后再试、降低并发或换一个模型 id（--model / config.yaml 的 models）。",
     });
   }
   if (status !== undefined && status >= 500) {
@@ -107,6 +108,7 @@ export function classifyModelError(error: unknown, signal?: AbortSignal): ModelE
       retryable: true,
       statusCode: status,
       cause: error,
+      hint: "服务端暂时异常；可稍后重试，或换一个模型/供应商。",
     });
   }
   if (status !== undefined && status >= 400) {
@@ -114,6 +116,7 @@ export function classifyModelError(error: unknown, signal?: AbortSignal): ModelE
       retryable: false,
       statusCode: status,
       cause: error,
+      hint: "检查模型 id 是否正确、该模型是否在你的 OpenCode Go 套餐中可用，以及 baseUrl 是否指向 OpenAI 兼容端点。",
     });
   }
   if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|terminated|network/i.test(text)) {

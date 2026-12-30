@@ -112,6 +112,9 @@ describe("run listings and detail rendering", () => {
       expect(show.flight?.phase).toBe("result_ready");
       expect(show.flight?.pending).toEqual({ type: "merge_decision", attemptId: result.attempts[0]!.id, evidenceId: result.evidence!.id });
       const text = renderRunShow(show);
+      const verboseText = renderRunShow(show, { verbose: true });
+      expect(verboseText.length).toBeGreaterThan(text.length);
+      expect(verboseText).toContain('"frozenDigest":"sha256:');
       expect(text).toContain(`Run ${result.runId}`);
       expect(text).toContain("状态: result_ready");
       expect(text).toContain("修复 add 函数");

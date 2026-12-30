@@ -8,6 +8,8 @@
 | [skeleton-tasks.md](skeleton-tasks.md) | 2–3 周骨架的里程碑/逐日任务、验收演示、砍单顺序 | 现行 |
 | [agent-design.md](agent-design.md) | 给第一次了解项目的人：一句话定位、两个模式、架构图、借什么不借什么 | 现行 |
 | [adr/0001-v4-positioning-and-skeleton.md](adr/0001-v4-positioning-and-skeleton.md) | 为什么 v3 被推翻、v4 九条决策、代价与待验证项 | 已接受 |
+| [adr/0002-sqlite-driver-better-sqlite3.md](adr/0002-sqlite-driver-better-sqlite3.md) | 骨架 SQLite 驱动选用 better-sqlite3 的实测理由 | 已接受 |
+| [adr/0003-opencode-go-and-codex-windows-findings.md](adr/0003-opencode-go-and-codex-windows-findings.md) | R1/R3 实测结论：OpenCode Go 会话亲和头、Codex 0.180.0 参数/stdin/环境/Windows 沙箱边界 | 已接受 |
 | [reference/source-audit-2026-12.md](reference/source-audit-2026-12.md) | 5 个开源项目逐条核对结果与修正、本机环境/CLI/OpenCode Go 实测事实 | 只读参考 |
 | [reference/v3-three-innovations-plan.md](reference/v3-three-innovations-plan.md) | v3 原文归档：源码研读细节、13 项创新、Phase 2–4 详细设计储备 | 归档（不再作范围依据） |
 

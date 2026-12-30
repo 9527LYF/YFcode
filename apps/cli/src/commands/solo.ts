@@ -154,7 +154,8 @@ export async function runSolo(options: SoloOptions): Promise<SoloResult> {
         sawText = false;
       }
       const args = call.arguments as Record<string, unknown>;
-      const command = typeof args.command === "string" ? `: ${args.command}` : "";
+      const rawCommand = typeof args.command === "string" ? args.command.replace(/\s+/g, " ") : "";
+      const command = rawCommand.length > 0 ? `: ${rawCommand.length > 140 ? `${rawCommand.slice(0, 140)}…` : rawCommand}` : "";
       const target = typeof args.path === "string" ? ` ${args.path}` : "";
       write(`\n⚙ ${call.name}${command || target}\n`);
     },
@@ -234,6 +235,25 @@ export async function runSolo(options: SoloOptions): Promise<SoloResult> {
   const turns: TurnResult[] = [];
   let session: SoloSession | null = null;
   let lastSessionId: string | null = null;
+  let activeController: AbortController | null = null;
+  const onSigint = (): void => {
+    if (activeController && !activeController.signal.aborted) {
+      activeController.abort();
+      write("\n收到中断信号（SIGINT），正在停止当前模型请求/工具/子进程…\n");
+    } else {
+      write("\n");
+    }
+  };
+  process.on("SIGINT", onSigint);
+  const runTurnWithSignal = async (loop: AgentLoop, input: string): Promise<TurnResult> => {
+    const controller = new AbortController();
+    activeController = controller;
+    try {
+      return await loop.runTurn(input, { signal: controller.signal });
+    } finally {
+      activeController = null;
+    }
+  };
   try {
     if (wantsRepl) {
       session = createSession();
@@ -251,7 +271,7 @@ export async function runSolo(options: SoloOptions): Promise<SoloResult> {
           write(`\n已开始新会话 ${session.sessionId}\n`);
           continue;
         }
-        const result = await session.loop.runTurn(input);
+        const result = await runTurnWithSignal(session.loop, input);
         turns.push(result);
         reportTurn(result);
       }
@@ -261,11 +281,12 @@ export async function runSolo(options: SoloOptions): Promise<SoloResult> {
     session = createSession();
     lastSessionId = session.sessionId;
     write(`YFcode Solo · 模型 ${model} · 目录 ${cwd}\n会话 ${session.sessionId}\n`);
-    const result = await session.loop.runTurn(options.goal!.trim());
+    const result = await runTurnWithSignal(session.loop, options.goal!.trim());
     turns.push(result);
     const exitCode = reportTurn(result);
     return { exitCode, sessionId: lastSessionId, turns };
   } finally {
+    process.off("SIGINT", onSigint);
     if (ownsPrompter) prompter?.close();
   }
 }

@@ -108,6 +108,8 @@ export interface RunConvoyOptions {
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   /** Override the codex executable (tests use a fake script); defaults to `codex`. */
   codexCommand?: string;
+  /** Optional cancellation signal (CLI wires SIGINT to it): aborts model calls, workers, subprocesses and tools. */
+  signal?: AbortSignal;
   /** Extra worker runners, e.g. codex added in M4. Native is always available. */
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
 }
@@ -301,6 +303,7 @@ class ConvoySession {
   readonly #artifacts: ArtifactStore;
   readonly #runners: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
   readonly #taskState = new Map<string, { rowId: string; contract: TaskContract }>();
+  readonly #signal?: AbortSignal;
 
   #workspace!: GitWorkspace;
   #runId = "";
@@ -316,6 +319,7 @@ class ConvoySession {
     this.#options = options;
     this.#ledger = ledger;
     this.#artifacts = artifacts;
+    this.#signal = options.signal;
     const workerObserver = options.observerFor?.("worker");
     const nativeRunner = new NativeWorkerRunner({
       gateway: options.gatewayFor("worker", options.workerModel),
@@ -939,10 +943,11 @@ class ConvoySession {
     let setupError: string | undefined;
     if (setup) {
       const setupAt = nowIso();
-      const result = await runArgv(setup.argv, {
+        const result = await runArgv(setup.argv, {
         cwd: worktree.worktreePath,
         env: scrubEnv(process.env),
         timeoutMs: (setup.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
+          ...(this.#signal ? { signal: this.#signal } : {}),
       });
       const logRef = this.#artifacts.put(
         `$ ${setup.argv.join(" ")}\nexitCode=${result.exitCode === null ? "null" : result.exitCode} timedOut=${result.timedOut}\ndurationMs=${result.durationMs}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\n`,
@@ -983,6 +988,7 @@ class ConvoySession {
           worktreePath: worktree.worktreePath,
           branch: worktree.branch,
           baseCommit: this.#baseCommit,
+          ...(this.#signal ? { signal: this.#signal } : {}),
           ...(args.feedback !== undefined && args.feedback.trim().length > 0 ? { feedback: args.feedback } : {}),
         });
       } catch (error) {
@@ -1080,6 +1086,7 @@ class ConvoySession {
             workspace: this.#workspace,
             artifacts: this.#artifacts,
             defaultCommandTimeoutSec: this.#options.config.limits.commandTimeoutSec,
+            ...(this.#signal ? { signal: this.#signal } : {}),
           });
         } catch (error) {
           evidence = buildWorkerFailureEvidence({
@@ -1177,7 +1184,7 @@ class ConvoySession {
   async #mainLoop(initialInput: string): Promise<ConvoyResult> {
     let nextInput = initialInput;
     while (true) {
-      const turn = await this.#driverLoop!.runTurn(nextInput);
+      const turn = await this.#driverLoop!.runTurn(nextInput, this.#signal ? { signal: this.#signal } : {});
       nextInput = "";
       if (turn.status === "error") {
         this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: `driver_error: ${turn.error ?? "未知错误"}` });
@@ -1185,6 +1192,10 @@ class ConvoySession {
       }
       if (turn.status === "cancelled") {
         this.#finishRun("cancelled", "cancelled", "state.changed", { entity: "run", to: "cancelled", reason: "driver_cancelled" });
+        return this.#result(1);
+      }
+      if (this.#signal?.aborted) {
+        this.#finishRun("cancelled", "cancelled", "state.changed", { entity: "run", to: "cancelled", reason: "interrupted_by_signal" });
         return this.#result(1);
       }
 
@@ -1373,7 +1384,7 @@ class ConvoySession {
 /** Runs a complete convoy session (driver -> plan -> native/extra worker -> verification -> evidence -> user decision). */
 export async function runConvoy(options: RunConvoyOptions): Promise<ConvoyResult> {
   ensureYfDirs(options.paths);
-  const ledger = new Ledger(options.paths.dbFile);
+  const ledger = new Ledger(options.paths.dbFile, { redactor: options.redactor });
   const artifacts = new ArtifactStore(options.paths.artifactsDir, options.redactor);
   try {
     const session = new ConvoySession(options, ledger, artifacts);
@@ -1398,6 +1409,7 @@ export interface ResumeConvoyOptions {
   callbacks: ConvoyCallbacks;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
+  signal?: AbortSignal;
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
 }
 
@@ -1408,7 +1420,7 @@ export interface ResumeConvoyOptions {
  */
 export async function runConvoyResume(options: ResumeConvoyOptions): Promise<ConvoyResult> {
   ensureYfDirs(options.paths);
-  const ledger = new Ledger(options.paths.dbFile);
+  const ledger = new Ledger(options.paths.dbFile, { redactor: options.redactor });
   const artifacts = new ArtifactStore(options.paths.artifactsDir, options.redactor);
   try {
     reconcileInterrupted(ledger);
@@ -1441,6 +1453,7 @@ export async function runConvoyResume(options: ResumeConvoyOptions): Promise<Con
       callbacks: options.callbacks,
       ...(options.observerFor ? { observerFor: options.observerFor } : {}),
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
     };
     const session = new ConvoySession(sessionOptions, ledger, artifacts);

@@ -115,6 +115,8 @@
 
 ## M6 · 加固、自举与收尾（D14–D15）
 
+> 状态：**已完成（2026-12-30）**。T6.1–T6.5 全部完成：信号取消、账本/事件脱敏、Codex 大输出截断、空响应/非法工具回归、`runs show --verbose`、错误提示；自举 DoD 由真实 smoke（根 README、.gitattributes、双模型换脑续驾）与自动化回归共同验证，S1 候选见 `docs/devlog.md` M6 条目。
+
 目标：把骨架变成能每天用的东西，并留下可信的验收记录。
 
 - [ ] **T6.1 安全回归**：canary 密钥不进事件/JSONL/artifact/子进程 env；路径逃逸、symlink/junction、危险命令永远确认；审批 EOF fail-closed；subprocess 清理无孤儿。

@@ -271,4 +271,24 @@ describe("CodexWorkerRunner", () => {
     expect(outcome.error).toContain("Codex CLI 不可用");
     expect(outcome.rawLogRef).toBeUndefined();
   });
+
+  it("cancels a running codex process when the abort signal fires", async () => {
+    const fixture = makeFixture();
+    const runner = new CodexWorkerRunner({
+      codexCommand: fixture.fakeCodex,
+      artifacts: fixture.artifacts,
+      redactor: fixture.redactor,
+      sessionsDir: fixture.sessionsDir,
+      timeoutMs: 20_000,
+      env: envFor(fixture, "timeout"),
+    });
+    const controller = new AbortController();
+    const started = Date.now();
+    const promise = runner.run({ ...runInput(fixture), signal: controller.signal });
+    setTimeout(() => controller.abort(), 300);
+    const outcome = await promise;
+    expect(outcome.status).toBe("cancelled");
+    expect(outcome.error).toContain("取消");
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
 });

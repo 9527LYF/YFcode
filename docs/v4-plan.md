@@ -510,6 +510,7 @@ attempts(id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, worker_kind TEXT, statu
 ```
 
 - 事件追加与投影（runs/tasks/attempts/FlightState）在**同一事务**里完成；UI/CLI 输出只读投影。
+- **事件脱敏**：`Ledger` 支持可选 `Redactor`（M6 起 orchestrator 始终传入），事件 payload 与 runs/tasks/attempts 投影字段在写入 SQLite 前统一替换密钥为 `[REDACTED]`；canary 回归扫描 DB/WAL、artifacts、sessions 全文件。
 - 事件类型最小集：`run.created`、`state.changed`、`flight.updated`、`brain.switched`、`plan.proposed`、`contract.frozen`、`attempt.created`、`worker.event`、`deliverable.collected`、`verify.finished`、`evidence.created`、`decision.accepted` / `decision.rework` / `decision.abandoned`、`decision.override`、`approval.requested` / `approval.resolved`、`policy.denied`、`tool.rejected`、`interrupt.received`。
 - **不做**：outbox lane / EffectWorker、幂等回执表、按 effect 分类的崩溃重放、控制租约。
 - **崩溃语义**：单进程 CLI；进程异常退出后，下次 `yf runs` / `yf resume` 启动时把状态仍为 `running/verifying/merging` 的 Attempt/Run 标为 `interrupted`（工作区与分支保留，可人工处理或 resume 重开）。
@@ -528,7 +529,7 @@ attempts(id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, worker_kind TEXT, statu
 | `yf run [--worker native\|codex] [--model <id>] [--max-steps N] "<goal>"` | 启动一次 Convoy；交互确认计划、审批、结果决策。 |
 | `yf resume <runId> [--model <id>]` | 从 FlightState 恢复；给出 `--model` 即换脑。 |
 | `yf runs` | 列出本仓库的 Runs（id、状态、阶段、当前模型、时间）。 |
-| `yf runs show <runId>` | 展示 FlightState 摘要、事件时间线、Attempt 与 EvidenceBundle（命令、退出码、范围检查、diff 路径）。 |
+| `yf runs show <runId> [--verbose]` | 展示 FlightState 摘要、事件时间线、Attempt 与 EvidenceBundle（命令、退出码、范围检查、diff 路径）；`--verbose` 显示完整事件 payload（不截断摘要）。 |
 
 **PlanCard（终端示意）**
 

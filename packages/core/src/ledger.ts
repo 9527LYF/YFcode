@@ -12,6 +12,7 @@ import {
   type TaskStatus,
 } from "@yfcode/contracts";
 import { RuntimeError } from "./errors.js";
+import type { Redactor } from "./redactor.js";
 
 const SCHEMA_VERSION = 1;
 
@@ -170,6 +171,11 @@ export interface ListEventsFilter {
   limit?: number;
 }
 
+export interface LedgerOptions {
+  /** When provided, every event payload and row value is passed through the redactor before hitting SQLite. */
+  redactor?: Redactor;
+}
+
 /**
  * Minimal durable ledger for the skeleton (v4-plan §14):
  * append-only events + run/task/attempt projections in SQLite (WAL).
@@ -178,9 +184,11 @@ export interface ListEventsFilter {
 export class Ledger {
   readonly dbFile: string;
   readonly #db: Database.Database;
+  readonly #redactor?: Redactor;
 
-  constructor(dbFile: string) {
+  constructor(dbFile: string, options: LedgerOptions = {}) {
     this.dbFile = dbFile;
+    this.#redactor = options.redactor;
     let db: Database.Database | undefined;
     try {
       db = new Database(dbFile);
@@ -237,7 +245,8 @@ export class Ledger {
       const appended: EventRecord[] = [];
       for (const event of batch) {
         const type = eventTypeSchema.parse(event.type);
-        const payload = eventPayloadSchema.parse(event.payload ?? {});
+        const rawPayload = eventPayloadSchema.parse(event.payload ?? {});
+        const payload = this.#redact(rawPayload);
         const runId = event.runId ?? null;
         const createdAt = event.createdAt ?? new Date().toISOString();
         const info = insert.run(runId, type, JSON.stringify(payload), createdAt);
@@ -276,6 +285,10 @@ export class Ledger {
     return { seq: row.seq, runId: row.run_id, type, payload, createdAt: row.created_at };
   }
 
+  #redact<T>(value: T): T {
+    return this.#redactor ? this.#redactor.redactValue(value) : value;
+  }
+
   upsertRun(run: RunRow): void {
     this.#db
       .prepare(
@@ -291,7 +304,7 @@ export class Ledger {
            driver_model = excluded.driver_model,
            updated_at = excluded.updated_at`,
       )
-      .run(run);
+      .run(this.#redact(run));
   }
 
   getRun(id: string): RunRow | undefined {
@@ -329,7 +342,7 @@ export class Ledger {
            status = excluded.status,
            updated_at = excluded.updated_at`,
       )
-      .run(task);
+      .run(this.#redact(task));
   }
 
   getTask(id: string): TaskRow | undefined {
@@ -370,7 +383,7 @@ export class Ledger {
            evidence_json = excluded.evidence_json,
            updated_at = excluded.updated_at`,
       )
-      .run(attempt);
+      .run(this.#redact(attempt));
   }
 
   getAttempt(id: string): AttemptRow | undefined {
