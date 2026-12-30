@@ -73,6 +73,11 @@ export function buildCodexPrompt(contract: TaskContract, feedback?: string): str
   if (contract.inputs.files && contract.inputs.files.length > 0) {
     lines.push(`参考文件：${contract.inputs.files.join(", ")}`);
   }
+  if (contract.permissions) {
+    lines.push(
+      `权限信封：允许修改的受保护路径=${contract.permissions.allowProtectedPaths.join(", ") || "（无）"}；网络=${contract.permissions.network}；免审批命令=${contract.permissions.allowedCommands.join(", ") || "（无）"}`,
+    );
+  }
   if (contract.inputs.brief.trim().length > 0) {
     lines.push("", "补充说明：", contract.inputs.brief.trim());
   }

@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
 import { runDiff } from "./commands/diff.js";
+import { runPolicyAllow, runPolicyList, runPolicyRevoke } from "./commands/policy.js";
 import { runConvoyCommand } from "./commands/run.js";
 import { runResumeCommand } from "./commands/resume.js";
 import { runRunsList, runRunsShow } from "./commands/runs.js";
@@ -100,6 +101,34 @@ export function createProgram(): Command {
         ...(options.model ? { model: options.model } : {}),
       });
       process.exitCode = result.exitCode;
+    });
+
+  const policyCommand = program
+    .command("policy")
+    .description("管理项目级持久命令审批白名单（.yf/policy.yaml）");
+
+  policyCommand
+    .command("list")
+    .description("列出已持久化的免审批命令类")
+    .action((_options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runPolicyList({ cwd: globals.cwd });
+    });
+
+  policyCommand
+    .command("allow <classes...>")
+    .description("把一个或多个非危险命令类加入白名单（例如 \"pnpm test\"）")
+    .action((classes: string[], _options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runPolicyAllow(classes, { cwd: globals.cwd });
+    });
+
+  policyCommand
+    .command("revoke <classes...>")
+    .description("从白名单移除一个或多个命令类")
+    .action((classes: string[], _options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runPolicyRevoke(classes, { cwd: globals.cwd });
     });
 
   return program;

@@ -6,6 +6,7 @@ import {
   ArtifactStore,
   ensureYfDirs,
   loadConfig,
+  loadPolicyConfig,
   Redactor,
   resolveApiKey,
   resolveYfPaths,
@@ -122,7 +123,6 @@ export async function runSolo(options: SoloOptions): Promise<SoloResult> {
     });
   const model = options.model ?? config.models.worker;
   const tools = createWorkerTools();
-  const policy = new ToolPolicy({ workspaceRoot: cwd });
 
   const write = options.write ?? ((text: string) => process.stdout.write(text));
   const printError = options.printError ?? ((line: string) => console.error(line));
@@ -184,6 +184,10 @@ export async function runSolo(options: SoloOptions): Promise<SoloResult> {
     const sessionId = newTurnSessionId();
     const sessionLog = SessionLog.forSession(paths.sessionsDir, sessionId, redactor);
     sessionLog.append("session.started", { mode: "solo", model, cwd, sessionId });
+    const policy = new ToolPolicy({
+      workspaceRoot: cwd,
+      preAuthorizedCommands: loadPolicyConfig(cwd).approvals.commands,
+    });
     const loop = new AgentLoop({
       gateway,
       model,

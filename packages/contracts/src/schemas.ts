@@ -34,6 +34,17 @@ export type ChangedFile = z.infer<typeof changedFileSchema>;
 // PlanDraft / PlanTaskDraft
 // ---------------------------------------------------------------------------
 
+export const taskPermissionsSchema = z.object({
+  /** Exact protected-path entries to remove from the effective mustNotEdit list. */
+  allowProtectedPaths: z.array(z.string().min(1)),
+  /** Network requirement declared by the task (S1 records it in the contract; no network sandbox yet). */
+  network: z.enum(["off", "allowlist", "on"]),
+  networkAllowlist: z.array(z.string().min(1)).optional(),
+  /** Non-dangerous command classes pre-authorized for this task (commandCacheKey form, e.g. "pnpm test"). */
+  allowedCommands: z.array(z.string().min(1)),
+});
+export type TaskPermissions = z.infer<typeof taskPermissionsSchema>;
+
 export const planTaskDraftSchema = z.object({
   taskId: z.string().min(1),
   title: z.string().min(1),
@@ -45,6 +56,7 @@ export const planTaskDraftSchema = z.object({
   mustNotEdit: z.array(z.string().min(1)).optional(),
   verificationCommands: z.array(z.string().min(1)),
   workerKind: workerKindSchema.optional(),
+  permissions: taskPermissionsSchema.optional(),
 });
 export type PlanTaskDraft = z.infer<typeof planTaskDraftSchema>;
 
@@ -82,6 +94,7 @@ export const taskContractSchema = z.object({
   worker: z.object({
     kind: concreteWorkerKindSchema,
   }),
+  permissions: taskPermissionsSchema.optional(),
   budget: z.object({
     maxSteps: z.number().int().positive().optional(),
     maxMinutes: z.number().positive().optional(),

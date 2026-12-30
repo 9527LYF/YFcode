@@ -33,11 +33,14 @@
 |---|---|---|
 | `yf init` | 初始化仓库：确保 git 仓库并生成 `.yf/project.yaml` | `--yes` 跳过交互确认，直接写入配置 |
 | `yf solo [goal...]` | Solo 模式：原生 Agent（Worker 座位）在当前仓库就地编码，逐工具审批 | `--model <id>` 覆盖模型；不带 `goal` 时进入交互式多轮 REPL（`/new` 新会话、`/exit` 退出） |
-| `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同，Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（`native` 或 `codex`）；`--model <id>` 覆盖 Driver 模型 |
+| `yf run <goal...>` | Convoy 模式：Driver 只读规划并冻结任务合同（可含预授权信封），Worker 在隔离 worktree 执行，验证后交付证据 | `--worker <kind>` 指定 Worker 类型（`native` 或 `codex`）；`--model <id>` 覆盖 Driver 模型 |
 | `yf runs` | 列出本仓库的 Runs | — |
 | `yf runs show <runId>` | 查看某个 Run 的状态、证据与事件时间线 | — |
 | `yf resume <runId>` | 从持久化 FlightState 恢复未完成的 Run（处理待确认 PlanCard/ResultCard，并以中立简报启动全新 Driver 会话） | `--model <id>` 在轮次边界换脑继续驾驶（省略则沿用原模型） |
 | `yf diff <attemptId>` | 输出某个 Attempt 证据中保存的逐行 diff 全文（ResultCard 决策时也可输入 `v` 查看） | — |
+| `yf policy list` | 列出 `.yf/policy.yaml` 中持久化的项目级免审批命令类 | — |
+| `yf policy allow <classes...>` | 把一个或多个非危险命令类加入 `.yf/policy.yaml`（如 `"npm test"`），新会话自动放行 | 命令类形如 `"pnpm test"` / `"pytest"`，1–2 个 token、不能带选项开关或 shell 链接 |
+| `yf policy revoke <classes...>` | 从 `.yf/policy.yaml` 移除命令类 | 同上 |
 
 示例：
 
@@ -50,6 +53,8 @@ pnpm yf runs
 pnpm yf runs show <runId>
 pnpm yf resume <runId> --model deepseek-v4.1-flash-fast
 pnpm yf diff <attemptId>
+pnpm yf policy allow "pnpm test"
+pnpm yf policy list
 ```
 
 > 说明：模型调用走 OpenAI 兼容的 `ModelGateway`，默认 provider 为 OpenCode Go（默认模型 `deepseek-v4.1-flash`）；需要设置环境变量 `OPENCODE_API_KEY`，或在 `~/.yf/config.yaml` 的 `provider.openai-compatible.apiKey` 中填写（见 `packages/core/src/config.ts`）。未实现的命令/特性不在本文档承诺范围内。
@@ -60,7 +65,8 @@ pnpm yf diff <attemptId>
 - **worktree setup 缓存仅覆盖 node_modules**：同一仓库依赖声明（lockfile/workspace 清单）与 setup argv 不变时，后续 Attempt 从 `~/.yf/setup-cache/<repoHash>/<key>/` 恢复根及 workspace 包内的 `node_modules` 并跳过 setup 命令；恢复失败自动回退执行 setup。不处理 Python/Go 等虚拟环境，S1 暂未提供 `yf cache` 自动清理/配额命令。
 - **ResultCard 不内嵌完整 diff**：卡片展示改动统计、命令退出码、范围检查、tokens 与证据 ID；决策提示中输入 `v` 可查看逐行 patch 后继续 `m/r/d/s`，也可随时运行 `yf diff <attemptId>`。
 - **Codex Worker 为一次性非交互执行**：默认模型由 `~/.yf/config.yaml` 的 `models.codex` 指定，缺省 `opencode-go/deepseek-v4.1-flash`（OpenCode Go 套餐里的 DeepSeek V4.1 Flash，通过 `codex exec -m` 传入；设成 `inherit` 则沿用 Codex 自身 `~/.codex/config.toml` 的模型；`yf run --model` 只覆盖 Driver 模型，不改 Worker 模型）。不支持运行中审批转发 / steer / app-server JSON-RPC；Codex 自带的 Windows `workspace-write` 沙箱允许工作区写文件与命令，但可能拦截本地回环网络与部分进程/临时目录清理，因此 Codex 在沙箱内自跑含回环测试的 `pnpm test` 可能失败——最终结论以沙箱外独立验证器的 EvidenceBundle 为准。
-- **审批白名单只在会话内存**：`[s]` 对本会话同类命令生效，退出即失效；复合命令、带选项开关的命令与危险命令不会进入白名单（对非危险复合命令输入 `[s]` 等价于本次允许一次）。
+- **审批白名单与会话/权限信封**：`[s]` 仍只对本会话同类命令生效；需要跨会话免审批时用 `yf policy allow` 写入项目级 `.yf/policy.yaml`（只接受非危险命令类），或在任务计划的 `permissions.allowedCommands` 中声明并随 PlanCard 一次批准。危险命令（递归删除、`git push`、下载即执行等）永远逐条询问、不会被任何白名单放行；复合命令、带选项开关的命令不会进入命令类白名单（对非危险复合命令输入 `[s]` 等价于本次允许一次）。任务 `permissions.allowProtectedPaths` 可精确移除 `mustNotEdit` 中的同名保护项（如 `package.json`），使该任务在范围内修改它且范围检查通过；未声明的受保护路径仍被判越界/需人工确认。
+- **网络权限仅声明**：`permissions.network`（`off` / `allowlist` / `on`）会写入并展示在冻结合同中，但 S1 尚未实现网络隔离或代理强制执行。
 - **订阅制费用**：OpenCode Go 套餐只记录 token 用量，美元费用标 `unknown`，不做精确计费；Driver 与原生 Worker 的 token 分别记录在各自会话/证据中。
 - **无 `git push` / 自动改主分支**：合并只进入本地集成分支 `yf/integration/<runShort>`，需手动 `git merge` 到目标分支。
 - **依赖外部 CLI**：模型调用依赖 OpenCode Go 的 OpenAI 兼容端点；Codex Worker 依赖本机已安装并登录的 `codex` CLI（以及 Windows 沙箱可用）。

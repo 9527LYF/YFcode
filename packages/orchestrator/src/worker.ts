@@ -52,6 +52,15 @@ export function renderContractBrief(contract: TaskContract, feedback?: string): 
   if (contract.inputs.files && contract.inputs.files.length > 0) {
     lines.push(`- 参考文件：${contract.inputs.files.join(", ")}`);
   }
+  if (contract.permissions) {
+    const network =
+      contract.permissions.network === "allowlist"
+        ? `allowlist（${(contract.permissions.networkAllowlist ?? []).join(", ") || "未列域名"}）`
+        : contract.permissions.network;
+    lines.push(
+      `- 预授权信封：允许修改的受保护路径=${contract.permissions.allowProtectedPaths.join(", ") || "（无）"}；网络=${network}；免审批命令=${contract.permissions.allowedCommands.join(", ") || "（无）"}`,
+    );
+  }
   if (contract.inputs.brief.trim().length > 0) {
     lines.push("", "## 补充说明", contract.inputs.brief.trim());
   }
@@ -78,6 +87,8 @@ export interface NativeWorkerRunnerOptions {
   sessionsDir: string;
   approver?: Approver;
   observer?: AgentObserver;
+  /** Project-level persistent approval whitelist from `.yf/policy.yaml` (non-dangerous command classes). */
+  projectApprovalCommands?: string[];
 }
 
 /** Runs the native Worker seat (same AgentLoop engine, write tools, worktree-scoped policy). */
@@ -108,6 +119,10 @@ export class NativeWorkerRunner implements WorkerRunner {
       workspaceRoot: input.worktreePath,
       allowedWriteGlobs: input.contract.scope.allowedPaths,
       mustNotEditGlobs: input.contract.scope.mustNotEdit,
+      preAuthorizedCommands: [
+        ...(options.projectApprovalCommands ?? []),
+        ...(input.contract.permissions?.allowedCommands ?? []),
+      ],
     });
     const systemPrompt = buildWorkerSystemPrompt({
       repoRoot: input.worktreePath,

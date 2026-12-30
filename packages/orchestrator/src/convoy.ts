@@ -17,6 +17,7 @@ import {
   type PlanDraft,
   type RunStatus,
   type TaskContract,
+  type TaskPermissions,
   type TaskStatus,
   type WorkerKind,
 } from "@yfcode/contracts";
@@ -25,6 +26,8 @@ import {
   ensureYfDirs,
   formatValidationIssues,
   Ledger,
+  loadPolicyConfig,
+  normalizePolicyCommandClass,
   RuntimeError,
   SessionLog,
   UsageError,
@@ -305,6 +308,7 @@ class ConvoySession {
   readonly #taskState = new Map<string, { rowId: string; contract: TaskContract }>();
   readonly #signal?: AbortSignal;
   readonly #setupCache: SetupCache;
+  readonly #projectApprovalCommands: string[];
 
   #workspace!: GitWorkspace;
   #runId = "";
@@ -322,6 +326,7 @@ class ConvoySession {
     this.#artifacts = artifacts;
     this.#signal = options.signal;
     this.#setupCache = new SetupCache(options.paths.setupCacheDir);
+    this.#projectApprovalCommands = loadPolicyConfig(path.resolve(options.repoRoot)).approvals.commands;
     const workerObserver = options.observerFor?.("worker");
     const nativeRunner = new NativeWorkerRunner({
       gateway: options.gatewayFor("worker", options.workerModel),
@@ -330,6 +335,7 @@ class ConvoySession {
       artifacts,
       redactor: options.redactor,
       sessionsDir: options.paths.sessionsDir,
+      projectApprovalCommands: this.#projectApprovalCommands,
       ...(options.approver ? { approver: options.approver } : {}),
       ...(workerObserver ? { observer: workerObserver } : {}),
     });
@@ -733,7 +739,39 @@ class ConvoySession {
         isError: true,
       };
     }
-    const mustNotEdit = [...new Set([...(draftTask.mustNotEdit ?? []), ...project.protectedPaths])];
+    let permissions: TaskPermissions | undefined;
+    if (draftTask.permissions) {
+      const allowedCommands: string[] = [];
+      for (const commandClass of draftTask.permissions.allowedCommands) {
+        try {
+          allowedCommands.push(normalizePolicyCommandClass(commandClass));
+        } catch (error) {
+          return {
+            content: `permissions.allowedCommands 非法：${errorMessage(error)}。请使用命令类（例如 "pnpm test"），不要包含选项开关或 shell 链接。`,
+            isError: true,
+          };
+        }
+      }
+      const allowProtectedPaths = [
+        ...new Set(draftTask.permissions.allowProtectedPaths.map((item) => item.trim()).filter((item) => item.length > 0)),
+      ];
+      permissions = {
+        allowProtectedPaths,
+        network: draftTask.permissions.network,
+        ...(draftTask.permissions.networkAllowlist !== undefined
+          ? {
+              networkAllowlist: [
+                ...new Set(draftTask.permissions.networkAllowlist.map((item) => item.trim()).filter((item) => item.length > 0)),
+              ],
+            }
+          : {}),
+        allowedCommands: [...new Set(allowedCommands)].sort(),
+      };
+    }
+    const allowedProtected = new Set(permissions?.allowProtectedPaths ?? []);
+    const mustNotEdit = [...new Set([...(draftTask.mustNotEdit ?? []), ...project.protectedPaths])].filter(
+      (pattern) => !allowedProtected.has(pattern),
+    );
     const now = nowIso();
     const contract = freezeContract({
       id: `contract_${this.#runShort}_${draftTask.taskId}_v1`,
@@ -751,6 +789,7 @@ class ConvoySession {
       scope: { allowedPaths: draftTask.allowedPaths, mustNotEdit },
       verification: { commands: draftTask.verificationCommands },
       worker: { kind: workerKind },
+      ...(permissions ? { permissions } : {}),
       budget: { maxSteps: this.#options.config.limits.maxSteps.worker },
       createdAt: now,
     });

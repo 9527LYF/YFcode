@@ -234,3 +234,28 @@ $ pnpm yf init --yes
   1. `yf run "修复 src/math.js 中的 add 函数…"`：真实 Driver 规划 → `y` → 原生 Worker 修复并由验证器跑 `test` 通过 → ResultCard verified（`attempt_fff1f727a950`），输入 `v` 实际显示 `src/math.js` 的 `-a - b` / `+a + b` 逐行 patch 后输入 `m` 合并到 `yf/integration/7273`；`yf diff attempt_fff1f727a950` 独立输出同一 patch。
   2. 同仓库第二个 Run（`run_608342a0ad40`）派发后账本事件 #41 为 `kind="workspace_setup", source="cache", restoredDirs=["node_modules"], durationMs=10`；外部 setup counter 仍为 `x`（首次执行 1 次后未再执行）。该 Run 因基线主分支仍保留故意失败的 `add` 测试、README 任务验证失败而被用户 Ctrl+C 取消；缓存命中结论已由事件与 counter 证实。
 - 已知边界：仅覆盖 `node_modules` 类依赖目录（不处理 Python/Go 等虚拟环境）；无自动清理/配额命令（留给后续 `yf cache`）；缓存元数据版本不匹配时自动回退执行 setup。
+
+## S1.2 · 权限信封与持久审批白名单（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/contracts`：`taskPermissionsSchema`（`allowProtectedPaths`、`network: off|allowlist|on`、`networkAllowlist?`、`allowedCommands`）；`PlanTaskDraft.permissions?` 与冻结 `TaskContract.permissions?`（旧合同/未声明时省略，保持最严格默认与协议兼容）。
+- 合同冻结（`ConvoySession.#handlePlanSubmit`）：
+  - 校验并规范化 `permissions.allowedCommands`（复用 `commandCacheKey` 的命令类形态，拒绝选项开关/shell 链接等）；无效时 `plan_submit` 返回可读错误让 Driver 修正；
+  - `mustNotEdit = (draft.mustNotEdit ∪ project.protectedPaths) − permissions.allowProtectedPaths`（精确同名移除）；`permissions` 随合同冻结进入 `frozenDigest`，写入账本与 FlightState；
+  - 范围检查与 Worker ToolPolicy 都使用生效后的 `mustNotEdit`，因此信封内受保护路径可正常通过；未声明的受保护路径仍 `needs_review`/拒绝。
+- PlanCard 始终显示 `预授权信封` 行（无信封时明确显示"最严格默认"）；Worker 合同简报（Native 与 Codex prompt）同步说明信封。
+- `@yfcode/engine`：`ToolPolicy` 新增 `preAuthorizedCommands`——普通非危险命令类命中即 `allow`（记录原因），危险黑名单（递归删除、`git push`、下载即执行等）始终先询问、永不因预授权/白名单放行；复合命令因无 `cacheKey` 仍逐条询问。
+- `@yfcode/core` 新增 `.yf/policy.yaml`（`version: 1; approvals: { commands: [] }`）：`loadPolicyConfig`/`savePolicyConfig`/`parsePolicyConfig`/`normalizePolicyCommandClass`/`policyConfigPath`；缺省文件返回空白名单，非法 YAML/字段/命令类抛 `ConfigError`/`UsageError`。
+- 新会话加载：`NativeWorkerRunner` 接收 `projectApprovalCommands`（`ConvoySession` 启动时从 repo 根的 `.yf/policy.yaml` 读取）并与合同 `permissions.allowedCommands` 合并进 Worker `ToolPolicy`；`yf solo` 每次 `createSession`（含 REPL `/new`）重新加载 `.yf/policy.yaml` 初始化 `ToolPolicy`。原 `[s]` 会话内存语义不变。
+- CLI 新增 `yf policy list | allow <classes...> | revoke <classes...>`（`apps/cli/src/commands/policy.ts`），写入带说明注释的 `.yf/policy.yaml` 并校验；`README`/`v4-plan` 命令表同步。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：31 个测试文件、**208 通过 / 1 跳过**（209）。
+- 新增 11 个用例：`policy-config.test.ts` 4 个（缺省/规范化/非法输入/保存回读）；`policy.test.ts`（engine）1 个（预授权普通命令放行、复合命令仍问、危险命令仍问）；`apps/cli/test/policy.test.ts` 2 个（list/allow/revoke 写文件与非法输入）；`convoy.test.ts` 3 个（信封冻结+PlanCard+允许受保护 `package.json` 与预授权命令且零审批→verified；无信封改 `package.json`→needs_review 且 touchedProtected 含 `package.json`；`.yf/policy.yaml` 新 Convoy 会话零审批放行）；`solo.test.ts` 1 个（`.yf/policy.yaml` 新 Solo 会话零审批放行白名单命令）。
+- **真实 smoke（隔离临时仓库 `yf-s1-smoke-2`，`deepseek-v4.1-flash`，独立 `YF_HOME`）**：
+  1. `yf policy allow "npm test"` 实际写入 `.yf/policy.yaml` 并 `yf policy list` 显示 `- npm test`。
+  2. `yf run --worker native "修复 src/math.js…；同时在 package.json 的 scripts 中新增 check 脚本…；请在计划权限信封中允许修改 package.json，并预授权 npm test 命令"`：真实 Driver 的 PlanCard 显示 `预授权信封：允许修改受保护路径=package.json；网络=off；免审批命令=node, npm, npm test`；用户 `y` 后 Worker 同时修改 `src/math.js` 与受保护 `package.json`，独立验证 `test` exit 0，范围为 allowedPaths 内且 **touchedProtected 为空** → verified（`attempt_2151ca8a740a`、`evidence_98798a834a61`）→ 用户 `m` 合并（`run_bbf26cd61714`）。
+  3. 同一仓库新开 `yf solo "只执行 npm test 这一条命令并汇报结果；不要修改任何文件…"`：在存在 `.yf/policy.yaml` 的新 Solo 会话中，真实 Worker 调用 `npm test` 时**没有出现审批提示**，直接执行并汇报 exit 1（基线故意失败）及原因；证明持久白名单对新会话生效。说明：真实 Convoy Worker 自发使用 `npm test; echo …` 等复合命令时仍会触发逐条审批（`commandCacheKey` 对复合命令为空，符合设计）。
+- 已知边界：`permissions.network` 目前随合同声明与展示，S1 尚未实现网络隔离/代理强制；权限信封只能精确移除 `mustNotEdit` 中的同名保护项并预授权非危险命令类，不能绕过危险命令黑盒、仓库外写入或 git 内部保护。

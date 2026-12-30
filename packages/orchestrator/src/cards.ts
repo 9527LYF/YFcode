@@ -27,6 +27,15 @@ export function renderPlanCard(input: PlanCardInput): string {
           .map((name) => `${name} (${input.projectConfig.commands[name]?.argv.join(" ") ?? "未定义"})`)
           .join("；")
       : "（无，结果需人工确认）";
+  const permissions = input.contract.permissions;
+  const networkText = permissions
+    ? permissions.network === "allowlist"
+      ? `allowlist（${(permissions.networkAllowlist ?? []).join(", ") || "未列域名"}）`
+      : permissions.network
+    : "off";
+  const envelopeText = permissions
+    ? `允许修改受保护路径=${permissions.allowProtectedPaths.join(", ") || "（无）"}；网络=${networkText}；免审批命令=${permissions.allowedCommands.join(", ") || "（无）"}`
+    : "无（最严格默认：不改受保护路径、不联网、不预授权命令）";
   const lines = [
     rule(`Plan · ${input.runId}`),
     ` 目标：${shorten(input.goal, 100)}`,
@@ -34,6 +43,7 @@ export function renderPlanCard(input: PlanCardInput): string {
     `   目标：${shorten(task.goal, 100)}`,
     `   范围：${input.contract.scope.allowedPaths.join(", ")}`,
     `   禁止修改：${input.contract.scope.mustNotEdit.join(", ") || "（无额外）"}`,
+    `   预授权信封：${envelopeText}`,
     `   验证：${commandText}`,
     `   说明：${shorten(task.brief, 140)}`,
     ` Driver 模型：${input.driverModel} · 如由 Driver 说明，见上方文字`,

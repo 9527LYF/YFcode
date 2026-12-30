@@ -72,6 +72,8 @@ export interface ToolPolicyOptions {
   allowedWriteGlobs?: string[];
   /** Root-relative globs that must never be modified (protected paths / mustNotEdit). */
   mustNotEditGlobs?: string[];
+  /** Non-dangerous command classes (commandCacheKey form) that are pre-authorized without prompting. */
+  preAuthorizedCommands?: string[];
 }
 
 /**
@@ -86,6 +88,7 @@ export class ToolPolicy {
   readonly #sessionAllowed = new Set<string>();
   readonly #allowedWriteMatchers: Array<(input: string) => boolean> | null;
   readonly #mustNotEditMatchers: Array<(input: string) => boolean>;
+  readonly #preAuthorized = new Set<string>();
 
   constructor(options: ToolPolicyOptions) {
     this.workspaceRoot = path.resolve(options.workspaceRoot);
@@ -97,6 +100,10 @@ export class ToolPolicy {
         ? null
         : options.allowedWriteGlobs.map((pattern) => picomatch(pattern, globOptions));
     this.#mustNotEditMatchers = (options.mustNotEditGlobs ?? []).map((pattern) => picomatch(pattern, globOptions));
+    for (const commandClass of options.preAuthorizedCommands ?? []) {
+      const normalized = commandClass.trim().toLowerCase();
+      if (normalized.length > 0) this.#preAuthorized.add(normalized);
+    }
   }
 
   evaluate(tool: Pick<ToolDefinition, "name" | "risk" | "getTargetPath" | "getCommand">, args: Record<string, unknown>): PolicyResult {
@@ -155,6 +162,9 @@ export class ToolPolicy {
       };
     }
     const cacheKey = commandCacheKey(command);
+    if (cacheKey && this.#preAuthorized.has(cacheKey)) {
+      return { action: "allow", reason: `已预授权命令类: ${cacheKey}` };
+    }
     if (cacheKey && this.#sessionAllowed.has(cacheKey)) {
       return { action: "allow", reason: `本会话已允许同类命令: ${cacheKey}` };
     }
@@ -178,5 +188,9 @@ export class ToolPolicy {
 
   listSessionAllowed(): string[] {
     return [...this.#sessionAllowed].sort();
+  }
+
+  listPreAuthorized(): string[] {
+    return [...this.#preAuthorized].sort();
   }
 }

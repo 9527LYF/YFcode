@@ -127,6 +127,20 @@ describe("ToolPolicy", () => {
     expect(policy.evaluate(bash, { command: "" }).action).toBe("deny");
   });
 
+  it("auto-allows pre-authorized non-dangerous command classes but never dangerous commands or compound shells", () => {
+    const bash = toolByName("bash");
+    const preAuthorized = new ToolPolicy({
+      workspaceRoot: root,
+      preAuthorizedCommands: ["pnpm test", "GIT PUSH"],
+    });
+    const allowed = preAuthorized.evaluate(bash, { command: "pnpm test --run" });
+    expect(allowed).toMatchObject({ action: "allow", reason: expect.stringContaining("已预授权命令类: pnpm test") });
+    expect(preAuthorized.listPreAuthorized()).toEqual(["git push", "pnpm test"]);
+    expect(preAuthorized.evaluate(bash, { command: "pnpm test && echo hi" })).toMatchObject({ action: "ask" });
+    const danger = preAuthorized.evaluate(bash, { command: "git push origin main" });
+    expect(danger).toMatchObject({ action: "ask", danger: true });
+  });
+
   it("allows read tools without a concrete target path (glob/grep)", () => {
     const glob = toolByName("glob");
     expect(policy.evaluate(glob, { pattern: "**/*.ts" }).action).toBe("allow");

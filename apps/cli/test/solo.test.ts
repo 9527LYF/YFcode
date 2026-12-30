@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ConfigError, SessionLog, Redactor, resolveYfPaths } from "@yfcode/core";
+import { ConfigError, SessionLog, Redactor, resolveYfPaths, savePolicyConfig } from "@yfcode/core";
 import type { ChatRequest, ModelGateway, ModelStreamEvent } from "@yfcode/engine";
 import { runSolo } from "../src/commands/solo.js";
 import type { LinePrompter } from "../src/terminal.js";
@@ -235,6 +235,34 @@ describe("yf solo", () => {
     });
     expect(result.exitCode).toBe(0);
     expect(out.text).toContain("未生成 diff 统计");
+  });
+
+  it("loads .yf/policy.yaml in a new solo session and auto-allows whitelisted command classes", async () => {
+    const { repo, env } = makeRepo();
+    mkdirSync(path.join(repo, "scripts"), { recursive: true });
+    writeFileSync(path.join(repo, "scripts", "noop.js"), "console.log('noop');\n", "utf8");
+    savePolicyConfig(repo, { version: 1, approvals: { commands: ["node scripts/noop.js"] } });
+    const gateway = new FakeGateway([
+      call("c1", "bash", { command: "node scripts/noop.js" }),
+      text("命令已执行。"),
+    ]);
+    let approvals = 0;
+    const out = outputCollector();
+    const result = await runSolo({
+      cwd: repo,
+      goal: "运行白名单命令",
+      env,
+      gateway,
+      approver: async () => {
+        approvals += 1;
+        return "deny";
+      },
+      write: out.write,
+      printError: out.printError,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(approvals).toBe(0);
+    expect(out.text).toContain("命令已执行");
   });
 
   it("prints a readable missing-key error and exits with code 2 via the CLI", () => {

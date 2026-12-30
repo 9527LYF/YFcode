@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FlightState } from "@yfcode/contracts";
-import { Ledger, SessionLog, UsageError } from "@yfcode/core";
+import { Ledger, savePolicyConfig, SessionLog, UsageError } from "@yfcode/core";
 import type { ModelStreamEvent } from "@yfcode/engine";
 import { runConvoy } from "../src/index.js";
 import {
@@ -40,6 +40,19 @@ function multiToolEvents(calls: Array<{ id: string; name: string; arguments: unk
 
 function openLedger(fixture: ConvoyRepoFixture): Ledger {
   return new Ledger(fixture.paths.dbFile);
+}
+
+function commitFile(fixture: ConvoyRepoFixture, relativePath: string, content: string): void {
+  const file = path.join(fixture.repo, relativePath);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content, "utf8");
+  spawnSync("git", ["-c", "user.name=tester", "-c", "user.email=tester@example.com", "add", "-A"], { cwd: fixture.repo });
+  const result = spawnSync(
+    "git",
+    ["-c", "user.name=tester", "-c", "user.email=tester@example.com", "commit", "-m", `add ${relativePath}`],
+    { cwd: fixture.repo, encoding: "utf8" },
+  );
+  if (result.status !== 0) throw new Error(`git commit failed: ${result.stderr}`);
 }
 
 describe("Convoy orchestration (native worker)", () => {
@@ -519,5 +532,127 @@ describe("Convoy orchestration (native worker)", () => {
     } finally {
       ledger.close();
     }
+  });
+
+  it("freezes a permissions envelope, allows its protected path and pre-authorized command, and shows it on the PlanCard", async () => {
+    const fixture = repo();
+    commitFile(fixture, "scripts/noop.js", "console.log('noop ok');\n");
+    let approvals = 0;
+    const draft = planDraft({
+      allowedPaths: ["src/**", "package.json"],
+      permissions: {
+        allowProtectedPaths: ["package.json"],
+        network: "off",
+        allowedCommands: ["node scripts/noop.js"],
+      },
+    });
+    const workerStep = multiToolEvents([
+      {
+        id: "w1",
+        name: "edit_file",
+        arguments: {
+          path: "src/calc.js",
+          oldString: "exports.add = (a, b) => a - b;",
+          newString: "exports.add = (a, b) => a + b;",
+        },
+      },
+      {
+        id: "w2",
+        name: "edit_file",
+        arguments: {
+          path: "package.json",
+          oldString: '"name": "convoy-demo"',
+          newString: '"name": "convoy-demo",\n  "description": "allowed by envelope"',
+        },
+      },
+      { id: "w3", name: "bash", arguments: { command: "node scripts/noop.js" } },
+    ]);
+    const { result, logs } = await runConvoyHarness(fixture, {
+      driverScript: [planSubmitCall(draft), dispatchCall(), textEvents("已完成并验证。")],
+      workerScript: [workerStep, textEvents("完成。")],
+      resultDecisions: [{ action: "merge" }],
+      approver: async () => {
+        approvals += 1;
+        return "allow_once";
+      },
+    });
+    expect(result.status).toBe("completed");
+    expect(result.evidence?.verdict).toBe("verified");
+    expect(approvals).toBe(0);
+    const contract = logs.contracts[0]!;
+    expect(contract.permissions).toEqual({
+      allowProtectedPaths: ["package.json"],
+      network: "off",
+      allowedCommands: ["node scripts/noop.js"],
+    });
+    expect(contract.scope.mustNotEdit).toEqual([".yf/**"]);
+    expect(logs.planInputs[0]!.cardText).toContain("预授权信封");
+    expect(logs.planInputs[0]!.cardText).toContain("package.json");
+    expect(logs.planInputs[0]!.cardText).toContain("node scripts/noop.js");
+    expect(result.evidence?.changedFiles.map((file) => file.path)).toContain("package.json");
+    expect(result.evidence?.verification.scopeCheck.touchedProtected).toEqual([]);
+  });
+
+  it("keeps an undeclared protected-path edit as needs_review", async () => {
+    const fixture = repo();
+    commitFile(fixture, "scripts/touch-package.js", "require('node:fs').appendFileSync('package.json', '\\n');\n");
+    let approvals = 0;
+    const workerStep = multiToolEvents([
+      {
+        id: "w1",
+        name: "edit_file",
+        arguments: {
+          path: "src/calc.js",
+          oldString: "exports.add = (a, b) => a - b;",
+          newString: "exports.add = (a, b) => a + b;",
+        },
+      },
+      { id: "w2", name: "bash", arguments: { command: "node scripts/touch-package.js" } },
+    ]);
+    const { result, logs } = await runConvoyHarness(fixture, {
+      driverScript: [planSubmitCall(planDraft()), dispatchCall(), textEvents("改动触碰了受保护路径。")],
+      workerScript: [workerStep, textEvents("完成。")],
+      resultDecisions: [{ action: "abandon" }],
+      approver: async () => {
+        approvals += 1;
+        return "allow_once";
+      },
+    });
+    expect(approvals).toBe(1);
+    expect(result.evidence?.verdict).toBe("needs_review");
+    expect(result.evidence?.verification.scopeCheck.touchedProtected).toEqual(["package.json"]);
+    expect(logs.resultInputs[0]!.cardText).toContain("触碰受保护路径: package.json");
+  });
+
+  it("loads .yf/policy.yaml for a convoy session and auto-allows its command classes without a contract envelope", async () => {
+    const fixture = repo();
+    commitFile(fixture, "scripts/noop.js", "console.log('noop ok');\n");
+    savePolicyConfig(fixture.repo, { version: 1, approvals: { commands: ["node scripts/noop.js"] } });
+    let approvals = 0;
+    const workerStep = multiToolEvents([
+      {
+        id: "w1",
+        name: "edit_file",
+        arguments: {
+          path: "src/calc.js",
+          oldString: "exports.add = (a, b) => a - b;",
+          newString: "exports.add = (a, b) => a + b;",
+        },
+      },
+      { id: "w2", name: "bash", arguments: { command: "node scripts/noop.js" } },
+    ]);
+    const { result, logs } = await runConvoyHarness(fixture, {
+      driverScript: [planSubmitCall(planDraft()), dispatchCall(), textEvents("已完成。")],
+      workerScript: [workerStep, textEvents("完成。")],
+      resultDecisions: [{ action: "merge" }],
+      approver: async () => {
+        approvals += 1;
+        return "deny";
+      },
+    });
+    expect(result.status).toBe("completed");
+    expect(result.evidence?.verdict).toBe("verified");
+    expect(approvals).toBe(0);
+    expect(logs.contracts[0]!.permissions).toBeUndefined();
   });
 });
