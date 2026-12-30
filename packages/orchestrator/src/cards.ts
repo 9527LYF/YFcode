@@ -92,6 +92,7 @@ export function renderResultCard(input: ResultCardInput): string {
   const tokens = `tokens ${evidence.cost.tokensIn ?? "?"} in / ${evidence.cost.tokensOut ?? "?"} out`;
   lines.push(` 用量: ${tokens} · 费用 unknown（订阅制）`);
   lines.push(` 证据: ${evidence.id} · digest ${evidence.digest.slice(0, 23)}…`);
+  lines.push(` 查看逐行 diff：yf diff ${input.attemptId}`);
   lines.push(`────────────────────────────────────────────────────────────────`);
   return lines.join("\n");
 }

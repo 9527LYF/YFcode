@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FlightState } from "@yfcode/contracts";
@@ -456,6 +457,65 @@ describe("Convoy orchestration (native worker)", () => {
     try {
       const events = ledger.listEvents({ runId: result.runId });
       expect(events.some((event) => event.type === "worker.event" && event.payload.kind === "workspace_setup" && event.payload.exitCode === 4)).toBe(true);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  it("restores setup dependencies from cache for a second attempt instead of re-running setup", async () => {
+    const fixture = repo();
+    const counterFile = path.join(fixture.base, "setup-count.txt");
+    mkdirSync(path.join(fixture.repo, "scripts"), { recursive: true });
+    writeFileSync(
+      path.join(fixture.repo, "scripts", "setup-cache.js"),
+      [
+        "const fs = require('node:fs');",
+        "fs.appendFileSync(process.argv[2], 'x');",
+        "fs.mkdirSync('node_modules/dep', { recursive: true });",
+        "fs.writeFileSync('node_modules/dep/index.js', 'module.exports = 42;\\n');",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(path.join(fixture.repo, ".gitignore"), "node_modules/\n", "utf8");
+    spawnSync("git", ["-c", "user.name=tester", "-c", "user.email=tester@example.com", "add", "-A"], { cwd: fixture.repo });
+    spawnSync("git", ["-c", "user.name=tester", "-c", "user.email=tester@example.com", "commit", "-m", "add setup script"], {
+      cwd: fixture.repo,
+      encoding: "utf8",
+    });
+    fixture.projectConfig = {
+      ...fixture.projectConfig,
+      setup: { argv: [process.execPath, "scripts/setup-cache.js", counterFile], timeoutSec: 30 },
+    };
+    const wrongFix = toolCallEvents("w1", "edit_file", {
+      path: "src/calc.js",
+      oldString: "exports.add = (a, b) => a - b;",
+      newString: "exports.add = (a, b) => a * b;",
+    });
+    const { result, logs } = await runConvoyHarness(fixture, {
+      driverScript: [
+        planSubmitCall(planDraft()),
+        dispatchCall("T1", undefined, "d1"),
+        textEvents("第一次验证失败。"),
+        dispatchCall("T1", "请改成加法", "d2"),
+        textEvents("第二次通过。"),
+      ],
+      workerScript: [wrongFix, textEvents("改成了乘法。"), fixCalcToolCall("w2"), textEvents("改成了加法。")],
+      resultDecisions: [{ action: "rework", reason: "测试失败，请改成加法" }, { action: "merge" }],
+    });
+    expect(result.status).toBe("completed");
+    expect(logs.resultInputs.map((input) => input.verdict)).toEqual(["rejected", "verified"]);
+    expect(readFileSync(counterFile, "utf8")).toBe("x");
+    const ledger = openLedger(fixture);
+    try {
+      const setupEvents = ledger
+        .listEvents({ runId: result.runId })
+        .filter((event) => event.type === "worker.event" && event.payload.kind === "workspace_setup");
+      expect(setupEvents).toHaveLength(2);
+      expect(setupEvents[0]!.payload.source).toBe("executed");
+      expect(setupEvents[0]!.payload.cacheSaved).toBe(true);
+      expect(setupEvents[1]!.payload.source).toBe("cache");
+      expect(setupEvents[1]!.payload.restoredDirs).toEqual(["node_modules"]);
     } finally {
       ledger.close();
     }

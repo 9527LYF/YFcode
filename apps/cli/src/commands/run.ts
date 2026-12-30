@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { shortId, type ConcreteWorkerKind } from "@yfcode/contracts";
 import {
+  ArtifactStore,
   ensureYfDirs,
   loadConfig,
   loadProjectConfig,
@@ -12,6 +13,7 @@ import {
   UsageError,
   type YfPaths,
 } from "@yfcode/core";
+import type { EvidenceBundle } from "@yfcode/contracts";
 import {
   createOpenAiCompatibleGateway,
   type AgentObserver,
@@ -111,7 +113,11 @@ export function defaultConfirmPlan(prompter: LinePrompter | undefined, write: (c
   };
 }
 
-export function defaultDecideResult(prompter: LinePrompter | undefined, write: (chunk: string) => void): ConvoyCallbacks["decideResult"] {
+export function defaultDecideResult(
+  prompter: LinePrompter | undefined,
+  write: (chunk: string) => void,
+  readDiff?: (evidence: EvidenceBundle) => string,
+): ConvoyCallbacks["decideResult"] {
   return async (input): Promise<ResultDecision> => {
     write(`\n${input.cardText}\n`);
     if (!prompter) {
@@ -121,10 +127,10 @@ export function defaultDecideResult(prompter: LinePrompter | undefined, write: (
     while (true) {
       const prompt =
         input.verdict === "verified"
-          ? "[m]合并  [r]打回并说明  [d]放弃  [s]保存并退出 > "
+          ? "[m]合并  [r]打回并说明  [d]放弃  [v]查看 diff  [s]保存并退出 > "
           : input.verdict === "needs_review"
-            ? "[m]人工确认合并（override）  [r]打回并说明  [d]放弃  [s]保存并退出 > "
-            : "[r]打回并说明  [d]放弃  [s]保存并退出 > ";
+            ? "[m]人工确认合并（override）  [r]打回并说明  [d]放弃  [v]查看 diff  [s]保存并退出 > "
+            : "[r]打回并说明  [d]放弃  [v]查看 diff  [s]保存并退出 > ";
       const raw = await prompter.question(prompt);
       if (raw === null) return { action: "save" };
       const choice = raw.trim().toLowerCase();
@@ -148,6 +154,19 @@ export function defaultDecideResult(prompter: LinePrompter | undefined, write: (
         return { action: "rework", reason: reason && reason.length > 0 ? reason : "未说明原因" };
       }
       if (choice === "d" || choice === "abandon") return { action: "abandon" };
+      if (choice === "v" || choice === "diff") {
+        if (!readDiff) {
+          write("当前环境不支持查看 diff；可在终端执行 yf diff <attemptId>。\n");
+        } else {
+          try {
+            const patch = readDiff(input.evidence);
+            write(`\n${patch.endsWith("\n") ? patch : `${patch}\n`}`);
+          } catch (error) {
+            write(`无法读取 diff：${error instanceof Error ? error.message : String(error)}\n`);
+          }
+        }
+        continue;
+      }
       if (choice === "s" || choice === "save" || choice === "") return { action: "save" };
       write("无法识别的选项，请重新输入。\n");
     }
@@ -192,6 +211,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
   const redactor = new Redactor().register(apiKey);
   ensureYfDirs(paths);
   const projectConfig = loadProjectConfig(cwd);
+  const artifacts = new ArtifactStore(paths.artifactsDir, redactor);
   const driverModel = options.model ?? config.models.driver;
   const workerModel = config.models.worker;
   const baseUrl = config.provider["openai-compatible"].baseUrl;
@@ -210,7 +230,9 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
 
   const callbacks: ConvoyCallbacks = {
     confirmPlan: options.callbacks?.confirmPlan ?? defaultConfirmPlan(prompter, write),
-    decideResult: options.callbacks?.decideResult ?? defaultDecideResult(prompter, write),
+    decideResult:
+      options.callbacks?.decideResult ??
+      defaultDecideResult(prompter, write, (evidence) => artifacts.readText(evidence.diffRef)),
     askUser: options.callbacks?.askUser ?? defaultAskUser(prompter, write),
   };
 

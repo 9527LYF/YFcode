@@ -210,3 +210,27 @@ $ pnpm yf init --yes
 - 背景：用户询问 `--worker codex` 实际调用什么模型，并要求默认调用 DeepSeek V4.1 Flash。此前 `config.models.codex` 默认值只是占位符 `"codex"`，orchestrator 构造 `CodexWorkerRunner` 时未传 `model`，因此 Codex 完全沿用自身 `~/.codex/config.toml`（本机为 `model_provider="opencode-console"`、`model="opencode-go/deepseek-v4.1-flash"`，恰好已经是 DeepSeek V4.1 Flash，但若用户改 Codex 配置就会漂移）。
 - 实测模型 id：用真实 `codex exec -m deepseek-v4.1-flash`（只读）返回 `402 Payment Required: This model is from OpenCode API, which is billed from your balance, not your Go subscription… Switch to an OpenCode Go model`；改用 `-m opencode-go/deepseek-v4.1-flash` 成功返回 `OK` 并带 usage。结论：Codex 经 OpenCode Go 调用 DeepSeek V4.1 Flash 必须使用带 `opencode-go/` 前缀的模型 id。
 - 修改：`defaultConfig().models.codex` 改为 `opencode-go/deepseek-v4.1-flash`；`ConvoySession` 把 `models.codex` 作为 `-m` 传给 Codex Worker；若 `models.codex: inherit`（或空串）则不传 `-m`，沿用 Codex 自身配置。`--model` 仍只覆盖 Driver 模型。测试更新：adapter runner 断言 `-m opencode-go/deepseek-v4.1-flash`、orchestrator Codex 集成与 CLI Codex 测试断言 fake codex 收到相同 `-m` 参数；文档同步更新 v4-plan §9.2/D7/§16 与 README 已知限制。
+
+## S1.1 · 日常体验地基：setup 缓存与 diff 逐行审查（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/workspace` 新增 `SetupCache`（`packages/workspace/src/setup-cache.ts`）：
+  - `computeSetupCacheKey(worktreePath, setupArgv)`：`v1 + platform + arch + node 版本 + setup argv + worktree 内 lockfile/workspace 清单（pnpm-lock.yaml、package*.json、pnpm-workspace.yaml 等）内容哈希`；源码改动不影响键，依赖声明变化即失效。
+  - `discoverDependencyDirs` 查找根与 workspace 包内所有顶层 `node_modules`（不深入其内部）；`SetupCache.save` 快照到 `~/.yf/setup-cache/<repoHash>/<key>/`（`tree/` + `meta.json`），先写临时目录再原子改名；Windows junction/POSIX symlink 采用两阶段复制（先复制目录与文件，再建链接），链接指向最终缓存路径而非临时目录。
+  - `SetupCache.restore` 将快照克隆进新 worktree，绝对内部链接按新 worktree 根重映射（workspace 包链接仍指向新 worktree 自己的源码）；恢复失败返回 `restored:false` 与 `error`，清理本次已创建的部分目录后回退执行 setup。
+  - `~/.yf/config.yaml` 所在目录新增 `setupCacheDir`（`YfPaths.setupCacheDir`）。
+- `ConvoySession` setup 阶段接入缓存：命中时跳过 setup 命令并写 `worker.event(kind="workspace_setup", source="cache", cacheKey, restoredDirs, durationMs)`；未命中执行 setup，成功后保存快照并写 `source="executed", cacheKey, cacheSaved, ...`（恢复/保存失败也记录 `cacheRestoreError`/`cacheSaveError`，不阻断任务）。
+- Diff 审查：
+  - ResultCard 末行提示 `查看逐行 diff：yf diff <attemptId>`；
+  - CLI 结果决策提示新增 `[v]查看 diff`，可在 `m/r/d/s` 决策前反复查看完整 patch（从 `EvidenceBundle.diffRef` 的 artifact 读取，不把全量 diff 塞进卡片/提示词）；
+  - 新增 `yf diff <attemptId>`（`apps/cli/src/commands/diff.ts`），缺 attempt/证据/artifact 时给出明确错误。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：29 个测试文件、**197 通过 / 1 跳过**（198）。
+- 新增 6 个用例：`setup-cache.test.ts` 4 个（缓存键稳定性与失效、依赖目录发现、快照/恢复含 workspace 链接重映射、损坏缓存清理回退）；`convoy.test.ts` 1 个（rework 触发第二次 attempt 时 setup 不再执行、counter 只写一次、事件依次为 executed/cache 且 `restoredDirs=["node_modules"]`）；`run.test.ts` 1 个（ResultCard 输入 `v` 展示逐行 diff 后仍可 `m` 合并，`yf diff` 输出 patch、未知 attempt 报错）。
+- **真实 smoke（隔离临时仓库 `yf-s1-smoke-1`，OpenCode Go `deepseek-v4.1-flash`，独立 `YF_HOME`）**：
+  1. `yf run "修复 src/math.js 中的 add 函数…"`：真实 Driver 规划 → `y` → 原生 Worker 修复并由验证器跑 `test` 通过 → ResultCard verified（`attempt_fff1f727a950`），输入 `v` 实际显示 `src/math.js` 的 `-a - b` / `+a + b` 逐行 patch 后输入 `m` 合并到 `yf/integration/7273`；`yf diff attempt_fff1f727a950` 独立输出同一 patch。
+  2. 同仓库第二个 Run（`run_608342a0ad40`）派发后账本事件 #41 为 `kind="workspace_setup", source="cache", restoredDirs=["node_modules"], durationMs=10`；外部 setup counter 仍为 `x`（首次执行 1 次后未再执行）。该 Run 因基线主分支仍保留故意失败的 `add` 测试、README 任务验证失败而被用户 Ctrl+C 取消；缓存命中结论已由事件与 counter 证实。
+- 已知边界：仅覆盖 `node_modules` 类依赖目录（不处理 Python/Go 等虚拟环境）；无自动清理/配额命令（留给后续 `yf cache`）；缓存元数据版本不匹配时自动回退执行 setup。

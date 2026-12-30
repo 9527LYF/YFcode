@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeError } from "@yfcode/core";
+import { runDiff } from "../src/commands/diff.js";
 import { runConvoyCommand } from "../src/commands/run.js";
 import { runResumeCommand } from "../src/commands/resume.js";
 import { runRunsList, runRunsShow } from "../src/commands/runs.js";
@@ -170,6 +171,42 @@ describe("yf run / yf runs (CLI layer)", () => {
     runRunsShow(result.runId!, { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: showOut.write });
     expect(showOut.text).toContain("decision.override");
     expect(showOut.text).toContain("merge.completed");
+  });
+
+  it("lets the user view the line-level diff from the ResultCard prompt and via yf diff", async () => {
+    const fixture = repo();
+    const driver = new ScriptedGateway([planSubmitCall(planDraft()), dispatchCall(), textEvents("已修复并合并。")]);
+    const worker = new ScriptedGateway([fixCalcToolCall(), textEvents("已修复 add。")]);
+    const prompter = new ScriptedPrompter(["y", "v", "m"]);
+    const out = collector();
+    const result = await runConvoyCommand({
+      cwd: fixture.repo,
+      goal: "修复 add 函数，让测试通过",
+      env: envFor(fixture),
+      paths: fixture.paths,
+      isTTY: false,
+      prompter,
+      gatewayFor: (role) => (role === "driver" ? driver : worker),
+      write: out.write,
+      printError: out.printError,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(prompter.prompts).toHaveLength(3);
+    expect(prompter.prompts[1]).toContain("[v]查看 diff");
+    expect(out.text).toContain("diff --git a/src/calc.js b/src/calc.js");
+    expect(out.text).toContain("+exports.add = (a, b) => a + b;");
+    expect(out.text).toContain("查看逐行 diff：yf diff attempt_");
+
+    const attemptMatch = out.text.match(/Result · T1 · (attempt_[0-9a-f]+) · VERIFIED/);
+    expect(attemptMatch).toBeTruthy();
+    const diffOut = collector();
+    expect(runDiff(attemptMatch![1]!, { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: diffOut.write })).toBe(0);
+    expect(diffOut.text).toContain("diff --git a/src/calc.js b/src/calc.js");
+    expect(diffOut.text).toContain("-exports.add = (a, b) => a - b;");
+    expect(diffOut.text).toContain("+exports.add = (a, b) => a + b;");
+    expect(() =>
+      runDiff("attempt_doesnotexist", { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: () => {} }),
+    ).toThrow(RuntimeError);
   });
 
   it("supports rework from the ResultCard prompt and then merges the second attempt", async () => {

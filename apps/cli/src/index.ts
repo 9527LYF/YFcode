@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
+import { runDiff } from "./commands/diff.js";
 import { runConvoyCommand } from "./commands/run.js";
 import { runResumeCommand } from "./commands/resume.js";
 import { runRunsList, runRunsShow } from "./commands/runs.js";
@@ -77,6 +78,14 @@ export function createProgram(): Command {
     .action((runId: string, options: { verbose?: boolean }, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
       process.exitCode = runRunsShow(runId, { cwd: globals.cwd, verbose: options.verbose === true });
+    });
+
+  program
+    .command("diff <attemptId>")
+    .description("查看某个 Attempt 的逐行 diff 全文（从证据 artifact 读取）")
+    .action((attemptId: string, _options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runDiff(attemptId, { cwd: globals.cwd });
     });
 
   program

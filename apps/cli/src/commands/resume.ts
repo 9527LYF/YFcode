@@ -1,6 +1,7 @@
 import path from "node:path";
 import { shortId } from "@yfcode/contracts";
 import {
+  ArtifactStore,
   ensureYfDirs,
   loadConfig,
   loadProjectConfig,
@@ -54,6 +55,7 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
   const redactor = new Redactor().register(apiKey);
   ensureYfDirs(paths);
   const projectConfig = loadProjectConfig(cwd);
+  const artifacts = new ArtifactStore(paths.artifactsDir, redactor);
   const workerModel = config.models.worker;
   const baseUrl = config.provider["openai-compatible"].baseUrl;
   const gatewayFor =
@@ -69,7 +71,9 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
   const approver: Approver = options.approver ?? createInteractiveApprover(prompter, write);
   const callbacks: ConvoyCallbacks = {
     confirmPlan: options.callbacks?.confirmPlan ?? defaultConfirmPlan(prompter, write),
-    decideResult: options.callbacks?.decideResult ?? defaultDecideResult(prompter, write),
+    decideResult:
+      options.callbacks?.decideResult ??
+      defaultDecideResult(prompter, write, (evidence) => artifacts.readText(evidence.diffRef)),
     askUser: options.callbacks?.askUser ?? defaultAskUser(prompter, write),
   };
 

@@ -37,6 +37,7 @@
 | `yf runs` | 列出本仓库的 Runs | — |
 | `yf runs show <runId>` | 查看某个 Run 的状态、证据与事件时间线 | — |
 | `yf resume <runId>` | 从持久化 FlightState 恢复未完成的 Run（处理待确认 PlanCard/ResultCard，并以中立简报启动全新 Driver 会话） | `--model <id>` 在轮次边界换脑继续驾驶（省略则沿用原模型） |
+| `yf diff <attemptId>` | 输出某个 Attempt 证据中保存的逐行 diff 全文（ResultCard 决策时也可输入 `v` 查看） | — |
 
 示例：
 
@@ -48,15 +49,16 @@ pnpm yf run "修某个测试" --worker native
 pnpm yf runs
 pnpm yf runs show <runId>
 pnpm yf resume <runId> --model deepseek-v4.1-flash-fast
+pnpm yf diff <attemptId>
 ```
 
 > 说明：模型调用走 OpenAI 兼容的 `ModelGateway`，默认 provider 为 OpenCode Go（默认模型 `deepseek-v4.1-flash`）；需要设置环境变量 `OPENCODE_API_KEY`，或在 `~/.yf/config.yaml` 的 `provider.openai-compatible.apiKey` 中填写（见 `packages/core/src/config.ts`）。未实现的命令/特性不在本文档承诺范围内。
 
-## 已知限制（骨架阶段）
+## 已知限制（S1 阶段）
 
-- **单用户本地 CLI**：Web Crew Chat / 驾驶舱、任务收件箱、试驾、自治度旋钮、L1/L2 红灯门禁、能力卡路由等属于后续阶段，骨架未实现。
-- **worktree setup 未缓存**：每个 Attempt 会执行 `.yf/project.yaml` 中的可选 `setup`（本仓库为 `pnpm install --frozen-lockfile --prefer-offline`），每次重装依赖，尚未做 setup 缓存/复用。
-- **ResultCard 不含完整 diff 文本**：结果卡展示改动统计、命令退出码、范围检查、tokens 与证据 ID；逐行 diff 目前需合并后查看或读取 diff artifact（`evidence.diffRef`），尚未提供内联 `yf diff`。
+- **单用户本地 CLI**：Web Crew Chat / 驾驶舱、试驾、自治度旋钮、L1/L2 红灯门禁、能力卡路由等属于后续阶段，尚未实现。
+- **worktree setup 缓存仅覆盖 node_modules**：同一仓库依赖声明（lockfile/workspace 清单）与 setup argv 不变时，后续 Attempt 从 `~/.yf/setup-cache/<repoHash>/<key>/` 恢复根及 workspace 包内的 `node_modules` 并跳过 setup 命令；恢复失败自动回退执行 setup。不处理 Python/Go 等虚拟环境，S1 暂未提供 `yf cache` 自动清理/配额命令。
+- **ResultCard 不内嵌完整 diff**：卡片展示改动统计、命令退出码、范围检查、tokens 与证据 ID；决策提示中输入 `v` 可查看逐行 patch 后继续 `m/r/d/s`，也可随时运行 `yf diff <attemptId>`。
 - **Codex Worker 为一次性非交互执行**：默认模型由 `~/.yf/config.yaml` 的 `models.codex` 指定，缺省 `opencode-go/deepseek-v4.1-flash`（OpenCode Go 套餐里的 DeepSeek V4.1 Flash，通过 `codex exec -m` 传入；设成 `inherit` 则沿用 Codex 自身 `~/.codex/config.toml` 的模型；`yf run --model` 只覆盖 Driver 模型，不改 Worker 模型）。不支持运行中审批转发 / steer / app-server JSON-RPC；Codex 自带的 Windows `workspace-write` 沙箱允许工作区写文件与命令，但可能拦截本地回环网络与部分进程/临时目录清理，因此 Codex 在沙箱内自跑含回环测试的 `pnpm test` 可能失败——最终结论以沙箱外独立验证器的 EvidenceBundle 为准。
 - **审批白名单只在会话内存**：`[s]` 对本会话同类命令生效，退出即失效；复合命令、带选项开关的命令与危险命令不会进入白名单（对非危险复合命令输入 `[s]` 等价于本次允许一次）。
 - **订阅制费用**：OpenCode Go 套餐只记录 token 用量，美元费用标 `unknown`，不做精确计费；Driver 与原生 Worker 的 token 分别记录在各自会话/证据中。

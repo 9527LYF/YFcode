@@ -47,7 +47,7 @@ import {
   type ToolDefinition,
   type ToolExecutionResult,
 } from "@yfcode/engine";
-import { GitWorkspace, runArgv, scrubEnv, type CollectSubmissionResult } from "@yfcode/workspace";
+import { GitWorkspace, SetupCache, computeSetupCacheKey, runArgv, scrubEnv, type CollectSubmissionResult } from "@yfcode/workspace";
 import { CodexWorkerRunner } from "@yfcode/adapter-codex";
 import { buildFlightBriefing } from "./briefing.js";
 import { renderPlanCard, renderResultCard } from "./cards.js";
@@ -304,6 +304,7 @@ class ConvoySession {
   readonly #runners: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
   readonly #taskState = new Map<string, { rowId: string; contract: TaskContract }>();
   readonly #signal?: AbortSignal;
+  readonly #setupCache: SetupCache;
 
   #workspace!: GitWorkspace;
   #runId = "";
@@ -320,6 +321,7 @@ class ConvoySession {
     this.#ledger = ledger;
     this.#artifacts = artifacts;
     this.#signal = options.signal;
+    this.#setupCache = new SetupCache(options.paths.setupCacheDir);
     const workerObserver = options.observerFor?.("worker");
     const nativeRunner = new NativeWorkerRunner({
       gateway: options.gatewayFor("worker", options.workerModel),
@@ -947,38 +949,74 @@ class ConvoySession {
     let setupError: string | undefined;
     if (setup) {
       const setupAt = nowIso();
-        const result = await runArgv(setup.argv, {
-        cwd: worktree.worktreePath,
-        env: scrubEnv(process.env),
-        timeoutMs: (setup.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
-          ...(this.#signal ? { signal: this.#signal } : {}),
-      });
-      const logRef = this.#artifacts.put(
-        `$ ${setup.argv.join(" ")}\nexitCode=${result.exitCode === null ? "null" : result.exitCode} timedOut=${result.timedOut}\ndurationMs=${result.durationMs}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\n`,
-      ).ref;
-      this.#ledger.withTransaction(() => {
-        this.#commit([
-          {
-            runId: this.#runId,
-            type: "worker.event",
-            payload: {
-              attemptId,
-              kind: "workspace_setup",
-              argv: [...setup.argv],
-              exitCode: result.exitCode,
-              timedOut: result.timedOut,
-              durationMs: result.durationMs,
-              logRef,
-              ...(result.spawnError !== undefined ? { spawnError: result.spawnError } : {}),
+      const cacheKey = computeSetupCacheKey(worktree.worktreePath, setup.argv);
+      const cacheRestore = this.#setupCache.restore(this.#workspace.repoHash, cacheKey, worktree.worktreePath);
+      if (cacheRestore.restored) {
+        this.#ledger.withTransaction(() => {
+          this.#commit([
+            {
+              runId: this.#runId,
+              type: "worker.event",
+              payload: {
+                attemptId,
+                kind: "workspace_setup",
+                source: "cache",
+                cacheKey,
+                restoredDirs: cacheRestore.dirs,
+                durationMs: cacheRestore.durationMs,
+              },
+              createdAt: setupAt,
             },
-            createdAt: setupAt,
-          },
-        ]);
-      });
-      if (result.spawnError !== undefined || result.timedOut || result.exitCode !== 0) {
-        setupError = `工作区 setup 失败（${setup.argv.join(" ")}）：${
-          result.spawnError ?? (result.timedOut ? "超时" : `退出码 ${result.exitCode ?? "null"}`)
-        }`;
+          ]);
+        });
+      } else {
+        const result = await runArgv(setup.argv, {
+          cwd: worktree.worktreePath,
+          env: scrubEnv(process.env),
+          timeoutMs: (setup.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
+          ...(this.#signal ? { signal: this.#signal } : {}),
+        });
+        const logRef = this.#artifacts.put(
+          `$ ${setup.argv.join(" ")}\nexitCode=${result.exitCode === null ? "null" : result.exitCode} timedOut=${result.timedOut}\ndurationMs=${result.durationMs}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\n`,
+        ).ref;
+        let cacheSaved = false;
+        let cacheSaveError: string | undefined;
+        if (result.spawnError === undefined && !result.timedOut && result.exitCode === 0 && !this.#signal?.aborted) {
+          try {
+            cacheSaved = this.#setupCache.save(this.#workspace.repoHash, cacheKey, worktree.worktreePath, setup.argv).saved;
+          } catch (error) {
+            cacheSaveError = errorMessage(error);
+          }
+        }
+        this.#ledger.withTransaction(() => {
+          this.#commit([
+            {
+              runId: this.#runId,
+              type: "worker.event",
+              payload: {
+                attemptId,
+                kind: "workspace_setup",
+                source: "executed",
+                cacheKey,
+                cacheSaved,
+                ...(cacheRestore.error !== undefined ? { cacheRestoreError: cacheRestore.error } : {}),
+                ...(cacheSaveError !== undefined ? { cacheSaveError } : {}),
+                argv: [...setup.argv],
+                exitCode: result.exitCode,
+                timedOut: result.timedOut,
+                durationMs: result.durationMs,
+                logRef,
+                ...(result.spawnError !== undefined ? { spawnError: result.spawnError } : {}),
+              },
+              createdAt: setupAt,
+            },
+          ]);
+        });
+        if (result.spawnError !== undefined || result.timedOut || result.exitCode !== 0) {
+          setupError = `工作区 setup 失败（${setup.argv.join(" ")}）：${
+            result.spawnError ?? (result.timedOut ? "超时" : `退出码 ${result.exitCode ?? "null"}`)
+          }`;
+        }
       }
     }
     if (setupError !== undefined) {

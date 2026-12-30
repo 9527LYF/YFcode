@@ -530,6 +530,7 @@ attempts(id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, worker_kind TEXT, statu
 | `yf resume <runId> [--model <id>]` | 从 FlightState 恢复；给出 `--model` 即换脑。 |
 | `yf runs` | 列出本仓库的 Runs（id、状态、阶段、当前模型、时间）。 |
 | `yf runs show <runId> [--verbose]` | 展示 FlightState 摘要、事件时间线、Attempt 与 EvidenceBundle（命令、退出码、范围检查、diff 路径）；`--verbose` 显示完整事件 payload（不截断摘要）。 |
+| `yf diff <attemptId>` | 从证据 artifact 输出逐行 diff 全文（S1.1 新增；结果决策时也可输入 `v` 查看）。 |
 
 **PlanCard（终端示意）**
 
