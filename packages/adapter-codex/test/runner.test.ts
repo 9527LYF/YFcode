@@ -150,6 +150,7 @@ describe("CodexWorkerRunner", () => {
     };
     const runner = new CodexWorkerRunner({
       codexCommand: fixture.fakeCodex,
+      model: "opencode-go/deepseek-v4.1-flash",
       artifacts: fixture.artifacts,
       redactor: fixture.redactor,
       sessionsDir: fixture.sessionsDir,
@@ -188,6 +189,7 @@ describe("CodexWorkerRunner", () => {
       "--cd",
       fixture.worktree,
     ]);
+    expect(invocation.args.slice(8, 10)).toEqual(["-m", "opencode-go/deepseek-v4.1-flash"]);
     expect(invocation.args.at(-1)).toBe("-");
     expect(invocation.prompt).toContain("修复 add 函数");
     expect(invocation.prompt).toContain("请确保返回加法结果");

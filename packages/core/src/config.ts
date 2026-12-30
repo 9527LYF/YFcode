@@ -7,6 +7,8 @@ import { resolveYfPaths } from "./paths.js";
 
 export const DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1";
 export const DEFAULT_MODEL = "deepseek-v4.1-flash";
+/** Codex CLI model id for DeepSeek V4.1 Flash through the OpenCode Go provider (`opencode-console` in ~/.codex/config.toml). */
+export const DEFAULT_CODEX_MODEL = "opencode-go/deepseek-v4.1-flash";
 export const DEFAULT_API_KEY_ENV = "OPENCODE_API_KEY";
 
 export const openAiCompatibleConfigSchema = z.strictObject({
@@ -53,7 +55,7 @@ export function defaultConfig(): YfConfig {
     models: {
       driver: DEFAULT_MODEL,
       worker: DEFAULT_MODEL,
-      codex: "codex",
+      codex: DEFAULT_CODEX_MODEL,
     },
     worker: { default: "native" },
     limits: {

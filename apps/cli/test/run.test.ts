@@ -297,6 +297,7 @@ describe("yf run / yf runs (CLI layer)", () => {
       const call = JSON.parse(readFileSync(fakeLog, "utf8")) as { args: string[]; prompt: string; hasOpenCodeKey: boolean };
       expect(call.hasOpenCodeKey).toBe(false);
       expect(call.args.at(-1)).toBe("-");
+      expect(call.args).toEqual(expect.arrayContaining(["-m", "opencode-go/deepseek-v4.1-flash"]));
       expect(call.prompt).toContain("修复 add 函数");
     } finally {
       if (previousMode === undefined) delete process.env.FAKE_CODEX_MODE;

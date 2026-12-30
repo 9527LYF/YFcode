@@ -331,11 +331,15 @@ class ConvoySession {
       ...(options.approver ? { approver: options.approver } : {}),
       ...(workerObserver ? { observer: workerObserver } : {}),
     });
+    const codexModel = options.config.models.codex.trim();
+    const codexModelOption =
+      codexModel.length > 0 && codexModel.toLowerCase() !== "inherit" ? { model: codexModel } : {};
     const codexRunner = new CodexWorkerRunner({
       artifacts,
       redactor: options.redactor,
       sessionsDir: options.paths.sessionsDir,
       timeoutMs: options.config.limits.codexTimeoutSec * 1000,
+      ...codexModelOption,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
       ...(workerObserver ? { observer: workerObserver } : {}),
     });

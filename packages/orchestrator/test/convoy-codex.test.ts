@@ -82,6 +82,7 @@ describe("Convoy orchestration with Codex worker adapter (fake codex CLI)", () =
       expect.stringContaining("attempt_"),
     ]);
     expect(call.args.at(-1)).toBe("-");
+    expect(call.args).toEqual(expect.arrayContaining(["-m", "opencode-go/deepseek-v4.1-flash"]));
     expect(call.prompt).toContain("修复 add 函数");
     expect(call.prompt).toContain("allowedPaths");
     expect(call.prompt).toContain("只在当前工作区内活动");

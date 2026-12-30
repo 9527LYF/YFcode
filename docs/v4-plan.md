@@ -37,7 +37,7 @@
 | D4 | 交互与平台 | CLI 优先，Web Crew Chat 后置；原生 Windows 优先（本机 `claude`、`codex` 原生安装，WSL 里没有 Ubuntu 发行版），WSL 可选。 |
 | D5 | 引擎路线 | 自写薄 AgentLoop + 自家 ModelGateway；模型接入层用成熟 MIT 库（首选 Vercel AI SDK Core，备选 pi-ai）；不 fork pi/opencode/DSH。 |
 | D6 | 模型接入 | 先做 OpenAI 兼容协议；默认 provider 为用户的 OpenCode Go 套餐：`baseUrl = https://opencode.ai/inference/go/openai/v1`、key 来自 `OPENCODE_API_KEY` 或 `~/.yf/config.yaml`、默认模型 id `deepseek-v4.1-flash`（DeepSeek V4.1 Flash 1214）；`models.driver` / `models.worker` 分角色可配。订阅制：记 token 用量、美元标 `unknown`，按 Go 套餐 rolling/weekly/monthly 额度理解。 |
-| D7 | 第一个外部 Worker | Codex。骨架走非交互 `codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -`（prompt 经 stdin 传入；实测 0.180.0 的 `exec` 不接受 `-a`）；不接 app-server、运行中审批转发、steer。 |
+| D7 | 第一个外部 Worker | Codex。骨架走非交互 `codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -m <models.codex> -`（默认模型 `opencode-go/deepseek-v4.1-flash` 即 DeepSeek V4.1 Flash；`models.codex: inherit` 则不传 `-m` 沿用 Codex 自身配置；prompt 经 stdin 传入；实测 0.180.0 的 `exec` 不接受 `-a`）；不接 app-server、运行中审批转发、steer。 |
 | D8 | Driver 编排形态 | 进程内原生 tool-calling：编排工具直接注册进自家 AgentLoop，与 Worker 工具同一套审批/事件管线；MCP server / CLI 桥 / structured-output 降级移出骨架。 |
 | D9 | 招牌创新 | **可换脑续驾 + 驾驶员不碰代码**；证据门禁是地基。 |
 | D10 | Solo vs Convoy | Solo 在当前仓库就地写；Convoy 的 Worker 一律在独立 worktree 写。 |
@@ -380,7 +380,7 @@ Attempt.status:  created → running → submitted → verifying → verified | 
 ### 9.2 Codex Worker（骨架唯一外部 Worker）
 
 - **检测**：`codex --version`；不可用则 `task_dispatch` 报明确错误并回到 Driver/用户。
-- **启动**：`codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -`，prompt 写入 stdin（实测 0.180.0 的 `exec` 子命令没有 `-a`；且 Windows `.cmd` shim 不接受含换行的命令行参数）。子进程环境剔除密钥（`OPENCODE_API_KEY` 等），并剔除宿主注入的 `CODEX_*` 运行时变量、仅保留 `CODEX_HOME`，避免嵌套在另一个 Codex 会话中时误用宿主的 provisioning 管道。
+- **启动**：`codex exec --json -s workspace-write -c 'approval_policy="never"' --cd <worktree> -m <models.codex> -`，prompt 写入 stdin（实测 0.180.0 的 `exec` 子命令没有 `-a`；且 Windows `.cmd` shim 不接受含换行的命令行参数）。`models.codex` 默认 `opencode-go/deepseek-v4.1-flash`（OpenCode Go 的 DeepSeek V4.1 Flash；注意必须用带 `opencode-go/` 前缀的 Codex 模型 id，裸 `deepseek-v4.1-flash` 会被当作 OpenCode API 余额计费模型并可能 402）；设为 `inherit` 时不传 `-m`，沿用 `~/.codex/config.toml` 的模型。子进程环境剔除密钥（`OPENCODE_API_KEY` 等），并剔除宿主注入的 `CODEX_*` 运行时变量、仅保留 `CODEX_HOME`，避免嵌套在另一个 Codex 会话中时误用宿主的 provisioning 管道。
 - **提示**：合同简报（goal、brief、allowedPaths、mustNotEdit、可用的验证命令名对应的 argv 文本、feedback）+ "只在该 worktree 内改动，完成后用一段话总结"。
 - **输出**：stdout JSONL 原始内容存 artifact（`rawLogRef`）；按行解析事件并归一化为 `worker.event` 摘要（线程/回合开始结束、工具/命令/文件变更的 item、usage、错误）；解析不了的行保留原始文本，不致命。stderr 存 artifact。
 - **收尾**：进程退出码 + 最后 assistant 消息（若有）作为 `summary`；非 0 退出 → Attempt `failed`（保留日志与 diff 供排查）；超时 → 杀进程树并标 `failed/interrupted`。
@@ -574,7 +574,7 @@ provider:
 models:
   driver: deepseek-v4.1-flash
   worker: deepseek-v4.1-flash
-  codex: codex                          # codex 用的模型由 codex 自身配置决定
+  codex: opencode-go/deepseek-v4.1-flash  # Codex Worker 用的模型（DeepSeek V4.1 Flash）；填 inherit 则沿用 ~/.codex/config.toml
 worker:
   default: native                       # native | codex | auto（auto = native 优先、不可用回退 codex）；CLI --worker 可覆盖
 limits:

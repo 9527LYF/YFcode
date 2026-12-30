@@ -204,3 +204,9 @@ $ pnpm yf init --yes
 8. **更多异构入口与界面**：Claude Code 适配器/ACP、外部 Brain（MCP/CLI 桥）、Web Crew Chat 驾驶舱、更多预授权工作区明细等，按用户反馈在 S2–S4 推进。
 
 **已知限制**汇总见根 `README.md`「已知限制（骨架阶段）」；R1/R3 实测见 `docs/adr/0003-opencode-go-and-codex-windows-findings.md`。骨架阶段（M0–M6）至此完成，后续进入 S1，按上述真实痛点排序取用。
+
+### 补充：Codex Worker 默认模型明确为 DeepSeek V4.1 Flash（2026-12-30）
+
+- 背景：用户询问 `--worker codex` 实际调用什么模型，并要求默认调用 DeepSeek V4.1 Flash。此前 `config.models.codex` 默认值只是占位符 `"codex"`，orchestrator 构造 `CodexWorkerRunner` 时未传 `model`，因此 Codex 完全沿用自身 `~/.codex/config.toml`（本机为 `model_provider="opencode-console"`、`model="opencode-go/deepseek-v4.1-flash"`，恰好已经是 DeepSeek V4.1 Flash，但若用户改 Codex 配置就会漂移）。
+- 实测模型 id：用真实 `codex exec -m deepseek-v4.1-flash`（只读）返回 `402 Payment Required: This model is from OpenCode API, which is billed from your balance, not your Go subscription… Switch to an OpenCode Go model`；改用 `-m opencode-go/deepseek-v4.1-flash` 成功返回 `OK` 并带 usage。结论：Codex 经 OpenCode Go 调用 DeepSeek V4.1 Flash 必须使用带 `opencode-go/` 前缀的模型 id。
+- 修改：`defaultConfig().models.codex` 改为 `opencode-go/deepseek-v4.1-flash`；`ConvoySession` 把 `models.codex` 作为 `-m` 传给 Codex Worker；若 `models.codex: inherit`（或空串）则不传 `-m`，沿用 Codex 自身配置。`--model` 仍只覆盖 Driver 模型。测试更新：adapter runner 断言 `-m opencode-go/deepseek-v4.1-flash`、orchestrator Codex 集成与 CLI Codex 测试断言 fake codex 收到相同 `-m` 参数；文档同步更新 v4-plan §9.2/D7/§16 与 README 已知限制。
