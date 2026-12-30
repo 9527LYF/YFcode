@@ -208,6 +208,19 @@ describe("yf run / yf runs (CLI layer)", () => {
     expect(diffOut.text).toContain("diff --git a/src/calc.js b/src/calc.js");
     expect(diffOut.text).toContain("-exports.add = (a, b) => a - b;");
     expect(diffOut.text).toContain("+exports.add = (a, b) => a + b;");
+    const intentOut = collector();
+    expect(
+      runDiff(attemptMatch![1]!, {
+        cwd: fixture.repo,
+        env: envFor(fixture),
+        paths: fixture.paths,
+        write: intentOut.write,
+        intent: true,
+      }),
+    ).toBe(0);
+    expect(intentOut.text).toContain("IntentMap");
+    expect(intentOut.text).toContain("[C1] satisfied");
+    expect(intentOut.text).toContain("src/calc.js#0");
     expect(() =>
       runDiff("attempt_doesnotexist", { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: () => {} }),
     ).toThrow(RuntimeError);

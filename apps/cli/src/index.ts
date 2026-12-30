@@ -86,9 +86,10 @@ export function createProgram(): Command {
   program
     .command("diff <attemptId>")
     .description("查看某个 Attempt 的逐行 diff 全文（从证据 artifact 读取）")
-    .action((attemptId: string, _options: unknown, command: Command) => {
+    .option("--intent", "显示按验收条款映射的 IntentMap（hunks/未映射/风险）", false)
+    .action((attemptId: string, options: { intent?: boolean }, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
-      process.exitCode = runDiff(attemptId, { cwd: globals.cwd });
+      process.exitCode = runDiff(attemptId, { cwd: globals.cwd, intent: options.intent === true });
     });
 
   program

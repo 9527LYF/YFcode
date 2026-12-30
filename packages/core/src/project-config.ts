@@ -40,6 +40,7 @@ const projectConfigFileSchema = z.strictObject({
     })
     .optional(),
   protectedPaths: z.array(z.string().min(1)).optional(),
+  riskPaths: z.array(z.string().min(1)).optional(),
 });
 
 export const projectConfigSchema = z.strictObject({
@@ -51,6 +52,7 @@ export const projectConfigSchema = z.strictObject({
     commands: z.array(z.string().min(1)),
   }),
   protectedPaths: z.array(z.string().min(1)),
+  riskPaths: z.array(z.string().min(1)),
 });
 export type ProjectConfig = z.infer<typeof projectConfigSchema>;
 
@@ -96,6 +98,7 @@ export function parseProjectConfig(text: string, sourceLabel = ".yf/project.yaml
     ...(file.setup ? { setup: file.setup } : {}),
     verification: { commands: verificationCommands },
     protectedPaths: [...new Set(protectedPaths)],
+    riskPaths: [...new Set(file.riskPaths ?? [])],
   };
 }
 

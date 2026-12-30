@@ -368,3 +368,17 @@ $ pnpm yf init --yes
 
 - `pnpm typecheck` 通过；`l2.test.ts` 4 个用例通过：① 注入 Test Author（public+hidden+参考解）→ 基线红/参考绿探针通过 → L2 verified；hidden 文件仅存在 gatesDir、合同 hidden spec 无 content、Worker system prompt 含 public 门禁但不含 hidden 源码标记、Evidence gate 2/2 通过且 hidden 无输出尾部；② public 门禁与项目 test 都通过但 hidden 边界失败 → rejected，hidden 结果无 stdout/stderr 尾部；③ 参考补丁无效 → `gateDegraded=unproven` 降级 L0 并记录 `gate.probed success=false`；④ Worker 用 shell 篡改 hidden 门禁文件 → 验证时恢复冻结版本并记录 `gate_tampered:scripts/yf-gates/hidden.js` + `touchedProtected`，即使门禁实际通过仍 `needs_review` 不 `verified`。
 - 真实 smoke 与 IntentMap/Attestation 合并记录在 S2.4 收官（L2 真实 LLM Test Author 产出按额度可选；核心确定性 GateRunner/Verifier 已由上述集成测试覆盖）。
+
+## S2.3 · IntentMap 意图映射 Diff（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/contracts`：`intentHunkSchema`/`intentClauseSchema`/`intentScopeRiskSchema`/`intentMapSchema`；`EvidenceBundle.intentMap?`（封入 digest）。`@yfcode/core` 项目配置增加 `riskPaths?: string[]`（`ProjectConfig.riskPaths` 默认 `[]`）。
+- `@yfcode/orchestrator` 新增 `intent-map.ts`：`parsePatchHunks` 确定性解析 `diff --git`/`@@` unified diff；`buildIntentMap` 以关键词/路径匹配把 hunk 归属到合同验收条款（`acceptanceClauses` 或 goal/title/brief 默认条款），产出 `clauses[{id,text,status,hunks,evidenceRefs}]`、`unmappedHunks`、`scopeRisks`（`outside_scope`/`protected_path`/`test_weakened`/`large_change` >20 文件或 >300 行/`high_risk_path` 匹配 `riskPaths`）、`generatedBy:"deterministic"`；`renderIntentMap` 按条款分组输出。
+- Verifier：所有正常验证证据均封入 IntentMap；`high_risk_path`、越界/受保护、完整性违规与测试弱化令 verdict 不得 `verified`（needs_review）；ResultCard 显示 `意图映射: clauses satisfied/total · unmapped N · risks …` 与 `yf diff <attemptId> --intent` 提示；Driver 结算摘要保留风险信息。
+- CLI：`yf diff <attemptId> --intent` 从 Evidence 读取并渲染 IntentMap（缺失时明确报错）。
+
+**验证**
+
+- `pnpm typecheck` 通过；`intent.test.ts` 4 个用例通过：① 两条验收条款：calc hunk 映射 C1=satisfied、C2=not_addressed，unmapped=0，ResultCard/renderIntentMap 均显示分组与 hunk；② `riskPaths=["src/calc.js"]` → IntentMap `high_risk_path`，verdict=needs_review；③ Worker 在 tests 新增 `.skip` 测试 → `integrityViolations: test_weakened:tests/skip.test.js` 与 IntentMap scopeRisks，needs_review；④ 多文件 patch hunk 解析确定性（file/hunkId/added/deleted）。
+- `apps/cli/test/run.test.ts` 增加 `runDiff(..., {intent:true})` 断言输出 IntentMap/[C1] satisfied/src/calc.js#0。

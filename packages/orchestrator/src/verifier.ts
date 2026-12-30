@@ -15,6 +15,7 @@ import path from "node:path";
 import type { ArtifactStore, ProjectConfig } from "@yfcode/core";
 import { checkScope, runArgv, scrubEnv, type GitWorkspace } from "@yfcode/workspace";
 import { checkOverlayIntegrity, evaluateGreenRun, executeRepro, writeOverlayFiles } from "./repro.js";
+import { buildIntentMap } from "./intent-map.js";
 
 export interface VerifyAttemptInput {
   runId: string;
@@ -261,6 +262,20 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
     }
   }
 
+  const endedAt = new Date().toISOString();
+  const evidenceId = newId("evidence");
+  const intentMap = buildIntentMap({
+    contract,
+    attemptId: input.attemptId,
+    evidenceId,
+    patch,
+    changedFiles: envelope.changedFiles,
+    scopeCheck,
+    projectConfig: input.projectConfig,
+    integrityViolations,
+    createdAt: endedAt,
+  });
+  const highRisk = intentMap.scopeRisks.some((risk) => risk.type === "high_risk_path");
   let verificationVerdict: VerificationVerdict;
   let verdict: EvidenceVerdict;
   if (infraError !== undefined) {
@@ -281,7 +296,8 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
   } else if (
     !scopeCheck.withinAllowed ||
     scopeCheck.touchedProtected.length > 0 ||
-    integrityViolations.length > 0
+    integrityViolations.length > 0 ||
+    highRisk
   ) {
     verificationVerdict = "needs_review";
     verdict = "needs_review";
@@ -294,7 +310,6 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
     verdict = "verified";
   }
 
-  const endedAt = new Date().toISOString();
   const tokens = envelope.tokens;
   const cost: EvidenceBundle["cost"] = {
     ...(tokens?.input !== undefined ? { tokensIn: tokens.input } : {}),
@@ -302,7 +317,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
   };
 
   return sealEvidenceBundle({
-    id: newId("evidence"),
+    id: evidenceId,
     schemaVersion: 1,
     runId: input.runId,
     taskId: contract.taskId,
@@ -330,6 +345,7 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       startedAt,
       endedAt,
     },
+    intentMap,
     verdict,
     cost,
     createdAt: endedAt,

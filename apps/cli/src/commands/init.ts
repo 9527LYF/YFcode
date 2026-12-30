@@ -122,6 +122,7 @@ function buildProjectConfig(cwd: string, source: ReturnType<typeof detectPackage
     commands,
     verification: { commands: verificationCommands },
     protectedPaths,
+    riskPaths: [],
   };
 }
 

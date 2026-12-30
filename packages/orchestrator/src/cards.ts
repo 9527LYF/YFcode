@@ -118,8 +118,19 @@ export function renderResultCard(input: ResultCardInput): string {
   if (evidence.verification.infraError) lines.push(` 基础设施错误: ${shorten(evidence.verification.infraError, 140)}`);
   const tokens = `tokens ${evidence.cost.tokensIn ?? "?"} in / ${evidence.cost.tokensOut ?? "?"} out`;
   lines.push(` 用量: ${tokens} · 费用 unknown（订阅制）`);
+  if (evidence.intentMap) {
+    const satisfied = evidence.intentMap.clauses.filter((clause) => clause.status === "satisfied").length;
+    const riskText =
+      evidence.intentMap.scopeRisks.length > 0
+        ? ` · risks ${[...new Set(evidence.intentMap.scopeRisks.map((risk) => risk.type))].join(",")}`
+        : "";
+    lines.push(
+      ` 意图映射: clauses ${satisfied}/${evidence.intentMap.clauses.length} · unmapped ${evidence.intentMap.unmappedHunks.length}${riskText}`,
+    );
+  }
   lines.push(` 证据: ${evidence.id} · digest ${evidence.digest.slice(0, 23)}…`);
   lines.push(` 查看逐行 diff：yf diff ${input.attemptId}`);
+  if (evidence.intentMap) lines.push(` 查看意图映射：yf diff ${input.attemptId} --intent`);
   lines.push(`────────────────────────────────────────────────────────────────`);
   return lines.join("\n");
 }

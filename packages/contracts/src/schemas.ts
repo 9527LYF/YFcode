@@ -182,6 +182,39 @@ export const gateVerificationSchema = z.object({
 });
 export type GateVerification = z.infer<typeof gateVerificationSchema>;
 
+export const intentHunkSchema = z.object({
+  file: z.string().min(1),
+  hunkId: z.string().min(1),
+  summary: z.string(),
+});
+export type IntentHunk = z.infer<typeof intentHunkSchema>;
+
+export const intentClauseSchema = z.object({
+  id: z.string().min(1),
+  text: z.string(),
+  status: z.enum(["satisfied", "partially_satisfied", "not_addressed", "needs_review"]),
+  hunks: z.array(intentHunkSchema),
+  evidenceRefs: z.array(z.string()),
+});
+export type IntentClause = z.infer<typeof intentClauseSchema>;
+
+export const intentScopeRiskSchema = z.object({
+  type: z.enum(["outside_scope", "protected_path", "test_weakened", "large_change", "high_risk_path"]),
+  detail: z.string(),
+});
+export type IntentScopeRisk = z.infer<typeof intentScopeRiskSchema>;
+
+export const intentMapSchema = z.object({
+  taskId: z.string().min(1),
+  attemptId: z.string().min(1),
+  clauses: z.array(intentClauseSchema),
+  unmappedHunks: z.array(z.object({ file: z.string().min(1), hunkId: z.string().min(1), reason: z.string() })),
+  scopeRisks: z.array(intentScopeRiskSchema),
+  generatedBy: z.literal("deterministic"),
+  createdAt: isoDateTimeSchema,
+});
+export type IntentMap = z.infer<typeof intentMapSchema>;
+
 // ---------------------------------------------------------------------------
 // PlanDraft / PlanTaskDraft
 // ---------------------------------------------------------------------------
@@ -407,6 +440,7 @@ export const evidenceBundleSchema = z.object({
     })
     .optional(),
   verification: verificationRecordSchema,
+  intentMap: intentMapSchema.optional(),
   verdict: evidenceVerdictSchema,
   cost: z.object({
     tokensIn: z.number().int().nonnegative().optional(),
