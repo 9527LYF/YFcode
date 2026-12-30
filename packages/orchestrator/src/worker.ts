@@ -63,6 +63,21 @@ export function renderContractBrief(contract: TaskContract, feedback?: string): 
       `- 预授权信封：允许修改的受保护路径=${contract.permissions.allowProtectedPaths.join(", ") || "（无）"}；网络=${network}；免审批命令=${contract.permissions.allowedCommands.join(", ") || "（无）"}`,
     );
   }
+  if (contract.verification.repro) {
+    const repro = contract.verification.repro;
+    lines.push(
+      `- 验证档位：L1（公开 repro：${repro.argv.join(" ")}；基线红灯已确认 exit ${repro.baseline.exitCode ?? "null"}）`,
+      "- 以下公开 repro 文件已冻结为受保护路径，禁止修改：",
+    );
+    for (const file of repro.files) {
+      const content = file.content.length > 2000 ? `${file.content.slice(0, 2000)}…` : file.content;
+      lines.push(`  --- ${file.path} (sha256 ${file.sha256.slice(0, 12)}…) ---`, content);
+    }
+  } else if (contract.verification.reproDegraded) {
+    lines.push(
+      `- 验证档位：L0（repro 降级：${contract.verification.reproDegraded.reason}${contract.verification.reproDegraded.detail ? ` — ${contract.verification.reproDegraded.detail}` : ""}）`,
+    );
+  }
   if (contract.inputs.brief.trim().length > 0) {
     lines.push("", "## 补充说明", contract.inputs.brief.trim());
   }

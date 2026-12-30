@@ -16,10 +16,16 @@ import {
   type FlightPhase,
   type FlightState,
   type PlanDraft,
+  type ReproBaseline,
+  type ReproDegraded,
+  type ReproDraft,
+  type ReproFile,
+  type ReproSpec,
   type RunStatus,
   type TaskContract,
   type TaskPermissions,
   type TaskStatus,
+  type VerificationLevel,
   type WorkerKind,
 } from "@yfcode/contracts";
 import {
@@ -65,6 +71,12 @@ import { CodexWorkerRunner } from "@yfcode/adapter-codex";
 import { buildFlightBriefing } from "./briefing.js";
 import { renderPlanCard, renderResultCard } from "./cards.js";
 import { buildDriverSystemPrompt } from "./prompts.js";
+import {
+  evaluateGreenRun,
+  evaluateRedRun,
+  executeRepro,
+  freezeReproFiles,
+} from "./repro.js";
 import { buildWorkerFailureEvidence, verifyAttempt } from "./verifier.js";
 import { NativeWorkerRunner, type WorkerOutcome, type WorkerRunner } from "./worker.js";
 
@@ -905,6 +917,164 @@ class ConvoySession {
     return kind === "codex" ? "codex" : "native";
   }
 
+  async #prepareReproBaseline(
+    draftTask: PlanDraft["tasks"][number],
+    files: ReproFile[],
+  ): Promise<{ spec?: ReproSpec; degraded?: ReproDegraded; events: NewEvent[] }> {
+    const repro = draftTask.repro!;
+    const at = nowIso();
+    const makeDegraded = (
+      reason: ReproDegraded["reason"],
+      detail: string,
+      run?: { exitCode: number | null; timedOut: boolean },
+      attempts = 1,
+    ): { degraded: ReproDegraded; events: NewEvent[] } => {
+      const degraded: ReproDegraded = {
+        reason,
+        detail,
+        ...(run ? { exitCode: run.exitCode, timedOut: run.timedOut } : {}),
+        attempts,
+      };
+      return {
+        degraded,
+        events: [
+          {
+            runId: this.#runId,
+            type: "repro.degraded",
+            payload: { taskId: draftTask.taskId, argv: repro.argv, reason, detail, attempts },
+            createdAt: at,
+          },
+        ],
+      };
+    };
+    if (draftTask.taskType !== "bugfix") {
+      return makeDegraded("not_bugfix", `L1 仅适用于 bugfix（当前 ${draftTask.taskType}）`);
+    }
+    let baselineWorktree: string | undefined;
+    try {
+      const created = this.#workspace.createDetachedWorktree({
+        baseCommit: this.#baseCommit,
+        runId: this.#runId,
+        label: `baseline-${draftTask.taskId}-${Date.now()}`,
+      });
+      baselineWorktree = created.worktreePath;
+      const setup = this.#options.projectConfig.setup;
+      if (setup) {
+        const cacheKey = computeSetupCacheKey(baselineWorktree, setup.argv);
+        const restored = this.#setupCache.restore(this.#workspace.repoHash, cacheKey, baselineWorktree);
+        if (!restored.restored) {
+          const setupResult = await runArgv(setup.argv, {
+            cwd: baselineWorktree,
+            env: scrubEnv(process.env),
+            timeoutMs: (setup.timeoutSec ?? this.#options.config.limits.commandTimeoutSec) * 1000,
+            ...(this.#signal ? { signal: this.#signal } : {}),
+          });
+          if (setupResult.spawnError !== undefined || setupResult.timedOut || setupResult.exitCode !== 0) {
+            const out = makeDegraded(
+              "environment_error",
+              `基线 setup 失败: ${setupResult.spawnError ?? (setupResult.timedOut ? "超时" : `退出码 ${setupResult.exitCode ?? "null"}`)}`,
+              { exitCode: setupResult.exitCode, timedOut: setupResult.timedOut },
+            );
+            return { ...out, events: out.events };
+          }
+          try {
+            this.#setupCache.save(this.#workspace.repoHash, cacheKey, baselineWorktree, setup.argv);
+          } catch {
+            // baseline setup cache save is best-effort
+          }
+        }
+      }
+      const defaultTimeoutMs = this.#options.config.limits.commandTimeoutSec * 1000;
+      const first = await executeRepro({
+        worktreePath: baselineWorktree,
+        argv: repro.argv,
+        ...(repro.cwd ? { cwd: repro.cwd } : {}),
+        ...(repro.timeoutSec ? { timeoutSec: repro.timeoutSec } : {}),
+        files,
+        artifacts: this.#artifacts,
+        defaultTimeoutMs,
+        ...(this.#signal ? { signal: this.#signal } : {}),
+      });
+      const firstRed = evaluateRedRun(first.run, repro.redSignature);
+      if (!firstRed.ok) {
+        const reason = firstRed.environmentError ? "environment_error" : "no_valid_red";
+        const out = makeDegraded(reason, firstRed.detail ?? "基线 repro 未形成有效红灯", first.run, 1);
+        return out;
+      }
+      // Re-run once to reject flaky repros (a red that flips green is not a valid gate).
+      const second = await executeRepro({
+        worktreePath: baselineWorktree,
+        argv: repro.argv,
+        ...(repro.cwd ? { cwd: repro.cwd } : {}),
+        ...(repro.timeoutSec ? { timeoutSec: repro.timeoutSec } : {}),
+        files,
+        artifacts: this.#artifacts,
+        defaultTimeoutMs,
+        ...(this.#signal ? { signal: this.#signal } : {}),
+      });
+      const secondRed = evaluateRedRun(second.run, repro.redSignature);
+      if (!secondRed.ok) {
+        const reason = secondRed.environmentError ? "environment_error" : "flaky";
+        const out = makeDegraded(
+          reason,
+          secondRed.environmentError ? (secondRed.detail ?? "复跑环境错误") : "基线 repro 第一次失败、第二次通过（flaky），不作为有效红灯",
+          second.run,
+          2,
+        );
+        return out;
+      }
+      const baseline: ReproBaseline = {
+        ranAt: nowIso(),
+        exitCode: second.run.exitCode,
+        timedOut: second.run.timedOut,
+        durationMs: second.run.durationMs,
+        matched: true,
+        attempts: 2,
+        logRef: second.logRef,
+        ...(second.stdoutTail !== undefined ? { stdoutTail: second.stdoutTail } : {}),
+        ...(second.stderrTail !== undefined ? { stderrTail: second.stderrTail } : {}),
+      };
+      const spec: ReproSpec = {
+        id: `repro_${this.#runShort}_${draftTask.taskId}`,
+        argv: [...repro.argv],
+        ...(repro.cwd ? { cwd: repro.cwd } : {}),
+        ...(repro.timeoutSec ? { timeoutSec: repro.timeoutSec } : {}),
+        files,
+        ...(repro.redSignature ? { redSignature: repro.redSignature } : {}),
+        baseline,
+      };
+      return {
+        spec,
+        events: [
+          {
+            runId: this.#runId,
+            type: "repro.baseline",
+            payload: {
+              taskId: draftTask.taskId,
+              reproId: spec.id,
+              argv: spec.argv,
+              exitCode: baseline.exitCode,
+              attempts: baseline.attempts,
+              matched: true,
+              logRef: baseline.logRef ?? null,
+            },
+            createdAt: baseline.ranAt,
+          },
+        ],
+      };
+    } catch (error) {
+      return makeDegraded("environment_error", `基线 repro 执行失败: ${errorMessage(error)}`);
+    } finally {
+      if (baselineWorktree) {
+        try {
+          this.#workspace.removeWorktree(baselineWorktree);
+        } catch {
+          // best effort cleanup
+        }
+      }
+    }
+  }
+
   async #handlePlanSubmit(draft: PlanDraft): Promise<ToolExecutionResult> {
     if (this.#taskState.size > 0) {
       return { content: "本合同已冻结，不能重复提交计划。", isError: true };
@@ -955,9 +1125,41 @@ class ConvoySession {
       };
     }
     const allowedProtected = new Set(permissions?.allowProtectedPaths ?? []);
-    const mustNotEdit = [...new Set([...(draftTask.mustNotEdit ?? []), ...project.protectedPaths])].filter(
+    const baseMustNotEdit = [...new Set([...(draftTask.mustNotEdit ?? []), ...project.protectedPaths])].filter(
       (pattern) => !allowedProtected.has(pattern),
     );
+    const requestedLevel = draftTask.verificationLevel ?? "auto";
+    let reproSpec: ReproSpec | undefined;
+    let reproDegraded: ReproDegraded | undefined;
+    let reproEvents: NewEvent[] = [];
+    if (requestedLevel !== "l0" && (draftTask.repro || requestedLevel === "l1" || requestedLevel === "l2")) {
+      if (!draftTask.repro) {
+        const at = nowIso();
+        reproDegraded = { reason: "no_repro", detail: "请求 L1 但计划没有提供 repro 提案" };
+        reproEvents = [
+          {
+            runId: this.#runId,
+            type: "repro.degraded",
+            payload: { taskId: draftTask.taskId, reason: "no_repro", detail: reproDegraded.detail },
+            createdAt: at,
+          },
+        ];
+      } else {
+        let frozenFiles: ReproFile[];
+        try {
+          frozenFiles = freezeReproFiles(draftTask.repro.files);
+        } catch (error) {
+          return { content: `repro.files 非法：${errorMessage(error)}`, isError: true };
+        }
+        const prepared = await this.#prepareReproBaseline(draftTask, frozenFiles);
+        reproSpec = prepared.spec;
+        reproDegraded = prepared.degraded;
+        reproEvents = prepared.events;
+      }
+    }
+    const mustNotEdit = [
+      ...new Set([...baseMustNotEdit, ...(reproSpec?.files.map((file) => file.path) ?? [])]),
+    ];
     const now = nowIso();
     const contract = freezeContract({
       id: `contract_${this.#runShort}_${draftTask.taskId}_v1`,
@@ -971,9 +1173,16 @@ class ConvoySession {
       inputs: {
         brief: draftTask.brief,
         ...(draftTask.files && draftTask.files.length > 0 ? { files: draftTask.files } : {}),
+        ...(draftTask.acceptanceClauses && draftTask.acceptanceClauses.length > 0
+          ? { acceptanceClauses: draftTask.acceptanceClauses }
+          : {}),
       },
       scope: { allowedPaths: draftTask.allowedPaths, mustNotEdit },
-      verification: { commands: draftTask.verificationCommands },
+      verification: {
+        commands: draftTask.verificationCommands,
+        ...(reproSpec ? { level: "L1" as VerificationLevel, repro: reproSpec } : {}),
+        ...(reproDegraded ? { level: "L0" as VerificationLevel, reproDegraded } : {}),
+      },
       worker: { kind: workerKind },
       ...(permissions ? { permissions } : {}),
       budget: { maxSteps: this.#options.config.limits.maxSteps.worker },
@@ -990,6 +1199,7 @@ class ConvoySession {
     this.#run.status = "awaiting_plan_approval";
     this.#ledger.withTransaction(() => {
       this.#commit([
+        ...reproEvents,
         {
           runId: this.#runId,
           type: "plan.proposed",

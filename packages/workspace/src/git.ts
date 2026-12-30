@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   sha256Hex,
@@ -155,6 +155,35 @@ export class GitWorkspace {
       throw new RuntimeError(`创建 worktree 失败: ${(result.stderr || result.stdout).trim()}`);
     }
     return { branch, worktreePath, baseCommit: input.baseCommit, repoHash: this.repoHash };
+  }
+
+  /** Creates a detached worktree at baseCommit for baseline/probe runs (no branch created). */
+  createDetachedWorktree(input: { baseCommit: string; runId: string; label: string }): {
+    worktreePath: string;
+    baseCommit: string;
+    repoHash: string;
+  } {
+    const runShort = shortId(input.runId);
+    const safeLabel = input.label.replace(/[^A-Za-z0-9._-]/g, "_");
+    const worktreePath = path.join(this.worktreesDir, this.repoHash, runShort, "verification", safeLabel);
+    if (existsSync(worktreePath)) {
+      throw new RuntimeError(`验证工作树目录已存在: ${worktreePath}`);
+    }
+    mkdirSync(path.dirname(worktreePath), { recursive: true });
+    const result = this.#git(["worktree", "add", "--detach", worktreePath, input.baseCommit]);
+    if (!result.ok) {
+      throw new RuntimeError(`创建 detached worktree 失败: ${(result.stderr || result.stdout).trim()}`);
+    }
+    return { worktreePath, baseCommit: input.baseCommit, repoHash: this.repoHash };
+  }
+
+  /** Removes a worktree created for baseline/probe runs (best effort; prunes stale metadata). */
+  removeWorktree(worktreePath: string): void {
+    const result = this.#git(["worktree", "remove", "--force", worktreePath]);
+    if (!result.ok && existsSync(worktreePath)) {
+      rmSync(worktreePath, { recursive: true, force: true });
+    }
+    this.#git(["worktree", "prune"]);
   }
 
   #changedFiles(baseCommit: string, headCommit: string, cwd: string): ChangedFile[] {

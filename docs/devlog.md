@@ -327,3 +327,22 @@ $ pnpm yf init --yes
   2. 完成摘要实测输出：`用量：Driver 29371 in / 1363 out · Worker 11098 in / 525 out · 合计 40469 in / 1888 out · 费用 unknown（订阅制）`；`计时：wall 141.4s · humanWait 103.2s · active 38.2s`（交互等待计入 humanWait 并从 active 中扣除）。
   3. `yf runs show run_7b9652697aaf` 实测显示 `[policy] decision.auto_retry: attempt_47ef766c68d4 error → native（第 1 次自动重试）`、两个 attempt（codex/error + native/verified）、`用量: Driver 29371 in / 1363 out · Worker 11098 in / 525 out · 合计 40469 in / 1888 out`、`计时: wall 141.4s · humanWait 103.2s · active 38.2s`。
 - **S1 收官对照**：S1.1 setup 缓存/diff 审查、S1.2 权限信封/持久白名单、S1.3 收件箱/批量 BatchReport、S1.4 自动重试回退/计程预算均已实现并有自动化 + 真实 smoke；`docs/s1-plan.md` §4 六条 DoD 全部满足。S2 候选（L1/L2 证据门禁、意图映射 diff、Verified PR、验证瘦身等）仍按 v4-plan §19 留待后续，不在 S1 范围。
+
+## S2.1 · L1 红灯先行（repro 基线红→提交绿）（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/contracts`：`verificationLevelSchema`（L0/L1/L2）；`reproDraftSchema`/`reproRedSignatureSchema` 进入 `PlanTaskDraft`（`verificationLevel?`、`repro?`、`acceptanceClauses?`）；`TaskContract.inputs.acceptanceClauses?` 与 `TaskContract.verification` 增加 `level?`、`repro?`（冻结文件 `sha256` + `baseline` 结果）、`reproDegraded?`；`EvidenceBundle.verification` 增加 `level?`、`repro?`、`integrityViolations?`；事件 `repro.baseline`/`repro.degraded`；ID 前缀 `gate`。
+- `@yfcode/workspace`：`GitWorkspace.createDetachedWorktree` / `removeWorktree`，在 `~/.yf/worktrees/<repoHash>/<runShort>/verification/` 创建 detached 基线/probe 工作树，不创建分支、不污染主仓库。
+- `@yfcode/orchestrator` 新增 `repro.ts`：
+  - `freezeReproFiles`（安全相对路径 + sha256）、`writeOverlayFiles`/`checkOverlayIntegrity`（overlay 写回/恢复、hash 校验、拒绝符号链接/越界路径）；
+  - `evaluateRedRun`（非 0/匹配 `redSignature.exitCodes`/`mustMatchAny`/`mustNotMatch`，识别缺模块/DNS/网络等环境错误为 `environment_error`）、`evaluateGreenRun`、`executeRepro`（argv 直接执行、scrubEnv、超时/取消、artifact 日志与尾部输出）。
+- `ConvoySession.#handlePlanSubmit`：
+  - bugfix 且 `verificationLevel != l0` 且提供 `repro` 时，在冻结前创建 detached baseline worktree、执行可选 setup（优先 setup cache）、运行 repro；首次有效红灯后再复跑一次防 flaky；两次均有效红才冻结为 `verification.level="L1"` 并写入 `repro.baseline`（attempts=2）；基线已绿/环境错误/flaky/非 bugfix/请求 L1 但无 repro 一律不伪造红灯，合同降级 L0 并记录 `reproDegraded` 与 `repro.degraded` 事件；
+  - repro 文件路径强制加入合同 `mustNotEdit`（不可被权限信封放行）；`acceptanceClauses` 随合同冻结；PlanCard 显示 `验证档位：L1（repro … 基线红 exit …）` 或 `L0（repro 降级：reason …）`；Worker/Codex 合同简报包含公开 repro 命令与文件内容（截断 2000 字符）并明确不可修改。
+- `verifier.ts` L1：验证 attempt 前检查 repro 文件完整性（hash 不一致/被提交改动 → `repro_tampered:*`），overlay 冻结 repro 运行并恢复原状；证据记录 `level`、`repro`（argv/passed/exitCode/duration/logRef/baseline）与 `integrityViolations`；L1 判定要求项目命令全绿（若配置）且 repro 绿、范围干净、无完整性违规；repro 启动失败/超时/取消归 `error`，退出非 0 归 `rejected`，完整性违规归 `needs_review`；L1 无项目命令但 repro 绿可 `verified`；旧合同无 level 保持 L0。
+
+**验证**
+
+- `pnpm typecheck` 通过；`l1.test.ts` 4 个用例通过：① 有效 repro（基线红 exit 1，复跑两次确认，`redSignature.mustMatchAny` 命中）→ 合同 L1、`mustNotEdit` 含 repro 文件、PlanCard 显示 L1、验证 repro 通过 → verified；② 基线已绿 → 降级 L0 `no_valid_red`（attempts=1），不进入 L1，仍按 L0 验证；③ 首次红复跑绿 → 降级 L0 `flaky`（attempts=2）并写 `repro.degraded`；④ Worker 用 shell 篡改受保护 repro 文件 → `repro_tampered:scripts/repro.js` + `touchedProtected`，即使冻结 repro 重跑通过也判 `needs_review` 不 `verified`。
+- 真实 smoke 与 IntentMap/Attestation 合并记录在 S2.4 收官。

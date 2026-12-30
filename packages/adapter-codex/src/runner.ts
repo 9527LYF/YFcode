@@ -78,6 +78,15 @@ export function buildCodexPrompt(contract: TaskContract, feedback?: string): str
       `权限信封：允许修改的受保护路径=${contract.permissions.allowProtectedPaths.join(", ") || "（无）"}；网络=${contract.permissions.network}；免审批命令=${contract.permissions.allowedCommands.join(", ") || "（无）"}`,
     );
   }
+  if (contract.verification.repro) {
+    const repro = contract.verification.repro;
+    lines.push(
+      `验证档位：L1（公开 repro：${repro.argv.join(" ")}；基线红 exit ${repro.baseline.exitCode ?? "null"}；repro 文件受保护不可修改）`,
+      ...repro.files.map((file) => `repro 文件 ${file.path} (sha256 ${file.sha256.slice(0, 12)}…)`),
+    );
+  } else if (contract.verification.reproDegraded) {
+    lines.push(`验证档位：L0（repro 降级：${contract.verification.reproDegraded.reason}）`);
+  }
   if (contract.inputs.brief.trim().length > 0) {
     lines.push("", "补充说明：", contract.inputs.brief.trim());
   }

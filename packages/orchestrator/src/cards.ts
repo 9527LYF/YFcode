@@ -36,6 +36,14 @@ export function renderPlanCard(input: PlanCardInput): string {
   const envelopeText = permissions
     ? `允许修改受保护路径=${permissions.allowProtectedPaths.join(", ") || "（无）"}；网络=${networkText}；免审批命令=${permissions.allowedCommands.join(", ") || "（无）"}`
     : "无（最严格默认：不改受保护路径、不联网、不预授权命令）";
+  const level = input.contract.verification.level ?? "L0";
+  const repro = input.contract.verification.repro;
+  const degraded = input.contract.verification.reproDegraded;
+  const verificationLevelText = repro
+    ? `${level}（repro: ${repro.argv.join(" ")}；基线红 exit ${repro.baseline.exitCode ?? "null"}，${repro.baseline.attempts} 次确认）`
+    : degraded
+      ? `L0（repro 降级：${degraded.reason}${degraded.detail ? ` — ${shorten(degraded.detail, 80)}` : ""}）`
+      : level;
   const lines = [
     rule(`Plan · ${input.runId}`),
     ` 目标：${shorten(input.goal, 100)}`,
@@ -45,6 +53,7 @@ export function renderPlanCard(input: PlanCardInput): string {
     `   禁止修改：${input.contract.scope.mustNotEdit.join(", ") || "（无额外）"}`,
     `   预授权信封：${envelopeText}`,
     `   验证：${commandText}`,
+    `   验证档位：${verificationLevelText}`,
     `   说明：${shorten(task.brief, 140)}`,
     ` Driver 模型：${input.driverModel} · 如由 Driver 说明，见上方文字`,
     `────────────────────────────────────────────────────────────────`,

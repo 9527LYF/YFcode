@@ -10,6 +10,7 @@ export const ID_PREFIXES = [
   "evidence",
   "inbox",
   "batch",
+  "gate",
 ] as const;
 
 export type IdPrefix = (typeof ID_PREFIXES)[number];

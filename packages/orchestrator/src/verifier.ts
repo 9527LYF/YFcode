@@ -5,10 +5,12 @@ import {
   type DeliverableEnvelope,
   type EvidenceBundle,
   type EvidenceVerdict,
+  type ReproVerification,
   type VerificationVerdict,
 } from "@yfcode/contracts";
 import type { ArtifactStore, ProjectConfig } from "@yfcode/core";
 import { checkScope, runArgv, scrubEnv, type GitWorkspace } from "@yfcode/workspace";
+import { checkOverlayIntegrity, evaluateGreenRun, executeRepro } from "./repro.js";
 
 export interface VerifyAttemptInput {
   runId: string;
@@ -67,9 +69,23 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
     contract.scope.allowedPaths,
     contract.scope.mustNotEdit,
   );
+  const reproSpec = contract.verification.repro;
+  const integrityViolations: string[] = [];
+  if (reproSpec) {
+    for (const violation of checkOverlayIntegrity(envelope.worktreePath, reproSpec.files)) {
+      integrityViolations.push(violation.startsWith("overlay_tampered:") ? `repro_tampered:${violation.slice("overlay_tampered:".length)}` : violation);
+    }
+    for (const file of envelope.changedFiles) {
+      if (reproSpec.files.some((reproFile) => reproFile.path === file.path)) {
+        integrityViolations.push(`repro_tampered:${file.path}`);
+      }
+    }
+  }
 
   const commands: CommandResult[] = [];
   let infraError: string | undefined;
+  let reproVerification: ReproVerification | undefined;
+  let reproFailed = false;
   const emptyDiff = envelope.changedFiles.length === 0 || headCommit === baseCommit;
 
   if (envelope.status !== "done") {
@@ -111,6 +127,39 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
         break;
       }
     }
+    if (infraError === undefined && reproSpec) {
+      const executed = await executeRepro({
+        worktreePath: envelope.worktreePath,
+        argv: reproSpec.argv,
+        ...(reproSpec.cwd ? { cwd: reproSpec.cwd } : {}),
+        ...(reproSpec.timeoutSec ? { timeoutSec: reproSpec.timeoutSec } : {}),
+        files: reproSpec.files,
+        artifacts: input.artifacts,
+        defaultTimeoutMs: input.defaultCommandTimeoutSec * 1000,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+      const green = evaluateGreenRun(executed.run);
+      reproVerification = {
+        argv: [...reproSpec.argv],
+        passed: green.ok,
+        exitCode: executed.run.exitCode,
+        timedOut: executed.run.timedOut,
+        durationMs: executed.run.durationMs,
+        logRef: executed.logRef,
+        ...(executed.stdoutTail !== undefined ? { stdoutTail: executed.stdoutTail } : {}),
+        ...(executed.stderrTail !== undefined ? { stderrTail: executed.stderrTail } : {}),
+        baseline: reproSpec.baseline,
+      };
+      if (executed.run.spawnError !== undefined) {
+        infraError = `无法启动 repro（${reproSpec.argv.join(" ")}）: ${executed.run.spawnError}`;
+      } else if (executed.run.timedOut) {
+        infraError = `repro 执行超时（${reproSpec.argv.join(" ")}）`;
+      } else if (executed.run.aborted) {
+        infraError = "repro 执行被取消（收到中断信号）";
+      } else if (!green.ok) {
+        reproFailed = true;
+      }
+    }
   }
 
   let verificationVerdict: VerificationVerdict;
@@ -124,10 +173,17 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
   } else if (commands.some((command) => command.timedOut || command.exitCode !== 0)) {
     verificationVerdict = "fail";
     verdict = "rejected";
-  } else if (!scopeCheck.withinAllowed || scopeCheck.touchedProtected.length > 0) {
+  } else if (reproFailed) {
+    verificationVerdict = "fail";
+    verdict = "rejected";
+  } else if (
+    !scopeCheck.withinAllowed ||
+    scopeCheck.touchedProtected.length > 0 ||
+    integrityViolations.length > 0
+  ) {
     verificationVerdict = "needs_review";
     verdict = "needs_review";
-  } else if (commands.length === 0) {
+  } else if (commands.length === 0 && !reproVerification?.passed) {
     // No executable verification configured for this contract: never claim "verified".
     verificationVerdict = "needs_review";
     verdict = "needs_review";
@@ -165,6 +221,9 @@ export async function verifyAttempt(input: VerifyAttemptInput): Promise<Evidence
       scopeCheck,
       ...(infraError !== undefined ? { infraError } : {}),
       verdict: verificationVerdict,
+      ...(contract.verification.level !== undefined ? { level: contract.verification.level } : {}),
+      ...(reproVerification ? { repro: reproVerification } : {}),
+      ...(integrityViolations.length > 0 ? { integrityViolations: [...new Set(integrityViolations)].sort() } : {}),
       startedAt,
       endedAt,
     },

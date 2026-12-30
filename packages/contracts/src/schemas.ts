@@ -30,6 +30,81 @@ export const changedFileSchema = z.object({
 });
 export type ChangedFile = z.infer<typeof changedFileSchema>;
 
+export const verificationLevelSchema = z.enum(["L0", "L1", "L2"]);
+export type VerificationLevel = z.infer<typeof verificationLevelSchema>;
+
+export const reproRedSignatureSchema = z.object({
+  exitCodes: z.array(z.number().int()).optional().describe("可接受的基线失败退出码；省略时任意非 0 退出码视为红"),
+  mustMatchAny: z.array(z.string().min(1)).optional().describe("基线输出（stdout/stderr）至少匹配其中一个子串/正则"),
+  mustNotMatch: z.array(z.string().min(1)).optional().describe("基线输出不得匹配其中任何一个子串/正则"),
+});
+export type ReproRedSignature = z.infer<typeof reproRedSignatureSchema>;
+
+export const reproDraftSchema = z.object({
+  argv: z.array(z.string().min(1)).min(1).describe("最小复现命令 argv（直接执行，不经过 shell）"),
+  cwd: z.string().min(1).optional().describe("相对 worktree 根目录的工作目录（默认根目录）"),
+  timeoutSec: z.number().int().positive().optional(),
+  files: z
+    .array(z.object({ path: z.string().min(1), content: z.string() }))
+    .optional()
+    .describe("最小 repro 文件（相对路径 + 文本内容）；会冻结 hash 并自动加入 mustNotEdit"),
+  redSignature: reproRedSignatureSchema.optional(),
+});
+export type ReproDraft = z.infer<typeof reproDraftSchema>;
+
+export const reproFileSchema = z.object({
+  path: z.string().min(1),
+  content: z.string(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type ReproFile = z.infer<typeof reproFileSchema>;
+
+export const reproBaselineSchema = z.object({
+  ranAt: isoDateTimeSchema,
+  exitCode: z.number().int().nullable(),
+  timedOut: z.boolean(),
+  durationMs: z.number().nonnegative(),
+  matched: z.boolean(),
+  attempts: z.number().int().positive(),
+  logRef: artifactRefSchema.optional(),
+  stdoutTail: z.string().optional(),
+  stderrTail: z.string().optional(),
+});
+export type ReproBaseline = z.infer<typeof reproBaselineSchema>;
+
+export const reproSpecSchema = z.object({
+  id: z.string().min(1),
+  argv: z.array(z.string().min(1)).min(1),
+  cwd: z.string().min(1).optional(),
+  timeoutSec: z.number().int().positive().optional(),
+  files: z.array(reproFileSchema),
+  redSignature: reproRedSignatureSchema.optional(),
+  baseline: reproBaselineSchema,
+});
+export type ReproSpec = z.infer<typeof reproSpecSchema>;
+
+export const reproDegradedSchema = z.object({
+  reason: z.enum(["no_valid_red", "flaky", "environment_error", "no_repro", "not_bugfix"]),
+  detail: z.string().optional(),
+  exitCode: z.number().int().nullable().optional(),
+  timedOut: z.boolean().optional(),
+  attempts: z.number().int().positive().optional(),
+});
+export type ReproDegraded = z.infer<typeof reproDegradedSchema>;
+
+export const reproVerificationSchema = z.object({
+  argv: z.array(z.string().min(1)).min(1),
+  passed: z.boolean(),
+  exitCode: z.number().int().nullable(),
+  timedOut: z.boolean(),
+  durationMs: z.number().nonnegative(),
+  logRef: artifactRefSchema.optional(),
+  stdoutTail: z.string().optional(),
+  stderrTail: z.string().optional(),
+  baseline: reproBaselineSchema,
+});
+export type ReproVerification = z.infer<typeof reproVerificationSchema>;
+
 // ---------------------------------------------------------------------------
 // PlanDraft / PlanTaskDraft
 // ---------------------------------------------------------------------------
@@ -61,6 +136,9 @@ export const planTaskDraftSchema = z.object({
   verificationCommands: z.array(z.string().min(1)).describe("验证命令名，只能从项目 .yf/project.yaml 的 commands 中选择（通常为 test）"),
   workerKind: workerKindSchema.optional(),
   permissions: taskPermissionsSchema.optional(),
+  verificationLevel: z.enum(["auto", "l0", "l1", "l2"]).optional().describe("验证档位：auto 默认；L1 需要 repro；L2 由独立 Test Author 生成隐藏门禁（需显式请求）"),
+  repro: reproDraftSchema.optional(),
+  acceptanceClauses: z.array(z.string().min(1)).optional().describe("可选的验收条款列表，用于 IntentMap 与 L2 门禁映射"),
 });
 export type PlanTaskDraft = z.infer<typeof planTaskDraftSchema>;
 
@@ -87,6 +165,7 @@ export const taskContractSchema = z.object({
   inputs: z.object({
     brief: z.string(),
     files: z.array(z.string().min(1)).optional(),
+    acceptanceClauses: z.array(z.string().min(1)).optional(),
   }),
   scope: z.object({
     allowedPaths: z.array(z.string().min(1)).min(1),
@@ -94,6 +173,9 @@ export const taskContractSchema = z.object({
   }),
   verification: z.object({
     commands: z.array(z.string().min(1)),
+    level: verificationLevelSchema.optional(),
+    repro: reproSpecSchema.optional(),
+    reproDegraded: reproDegradedSchema.optional(),
   }),
   worker: z.object({
     kind: concreteWorkerKindSchema,
@@ -217,6 +299,9 @@ export const verificationRecordSchema = z.object({
   scopeCheck: scopeCheckSchema,
   infraError: z.string().optional(),
   verdict: verificationVerdictSchema,
+  level: verificationLevelSchema.optional(),
+  repro: reproVerificationSchema.optional(),
+  integrityViolations: z.array(z.string()).optional(),
   startedAt: isoDateTimeSchema,
   endedAt: isoDateTimeSchema,
 });
@@ -431,6 +516,9 @@ export const EVENT_TYPES = [
   "budget.exceeded",
   "policy.auto_approved",
   "decision.auto_retry",
+  "repro.baseline",
+  "repro.degraded",
+  "repro.finished",
 ] as const;
 
 export const eventTypeSchema = z.enum(EVENT_TYPES);
