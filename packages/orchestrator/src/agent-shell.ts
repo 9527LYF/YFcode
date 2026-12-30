@@ -162,7 +162,28 @@ export function transcriptFromMessages(messages: readonly ModelMessage[]): Shell
 }
 
 const SHELL_GUIDANCE =
-  "当前是在交互式 Agent Shell（yf chat）中：用户会持续对话，请充分理解上下文后直接使用工具修改仓库并验证；结束时简洁汇报改动、验证与风险，等待用户下一条消息。";
+  "当前是在交互式 Agent Shell（yf chat）中：用户会持续对话，请充分理解上下文后直接使用工具修改仓库并验证；结束时简洁汇报改动、验证与风险，等待用户下一条消息。重要：遇到问候、寒暄、感谢、自我介绍类消息（如“你好”“hi”“谢谢”“你是谁”），直接用文字回复，绝对不要调用任何工具，也不要读取仓库或运行 git/ls/Get-ChildItem。需要只读查看代码时优先用 read_file/glob/grep，不要用 bash 做例行探测；确实需要 shell 时尽量用单条简单命令，不要把多条命令用分号、&& 或管道拼接（复合命令无法记住白名单，会反复要求审批）。";
+
+/** Pure greeting/small-talk detector: such turns run with tools disabled and require no approval. */
+export function isSmallTalk(input: string): boolean {
+  const raw = input.trim();
+  if (raw.length === 0 || raw.length > 80) return false;
+  const compact = raw
+    .replace(/[\s\u3000]+/g, "")
+    .replace(/[!！。.,，、?？~～]+$/g, "")
+    .toLowerCase();
+  if (/^(?:谢谢|感谢|thanks|thankyou|thx)(?:你|啦|了|呀)?$/.test(compact)) return true;
+  if (
+    /^(?:你好|您好|嗨|哈喽|hi|hello|hey|yo|在吗|在不在|早上好|上午好|下午好|晚上好|早安|晚安)(?:呀|啊|哦|哈)?$/.test(
+      compact,
+    )
+  ) {
+    return true;
+  }
+  if (/^(?:你好|hi|hello)[,，、]?(?:你是谁|你叫什么|你能做什么|你会做什么|介绍一下你自己).*$/i.test(raw)) return true;
+  if (/^(?:你是谁|你叫什么名字?|你能做什么|你会做什么|介绍一下你自己)(?:呀|啊)?$/i.test(compact)) return true;
+  return false;
+}
 
 function gitBranch(cwd: string): string | undefined {
   const result = spawnSync("git", ["branch", "--show-current"], { cwd, encoding: "utf8", windowsHide: true });
@@ -411,7 +432,10 @@ export class AgentShellSession {
     this.#emitState();
     let result: TurnResult;
     try {
-      result = await this.#loop.runTurn(input, { signal: this.#controller.signal });
+      result = await this.#loop.runTurn(input, {
+        signal: this.#controller.signal,
+        disableTools: isSmallTalk(input),
+      });
     } catch (error) {
       result = {
         status: "error",

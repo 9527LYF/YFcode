@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AgentShellSession,
+  isSmallTalk,
   listAgentSessions,
   readAgentSession,
   type AgentShellEvent,
@@ -58,6 +59,32 @@ class ControlledGateway {
 }
 
 describe("AgentShellSession (headless core for CLI/TUI/Web)", () => {
+  it("treats greetings as small talk with tools disabled and no approvals", async () => {
+    expect(isSmallTalk("你好")).toBe(true);
+    expect(isSmallTalk("你好呀！")).toBe(true);
+    expect(isSmallTalk("Hello")).toBe(true);
+    expect(isSmallTalk("谢谢")).toBe(true);
+    expect(isSmallTalk("你是谁？")).toBe(true);
+    expect(isSmallTalk("你好，帮我修复登录 bug")).toBe(false);
+    expect(isSmallTalk("修复 add 函数")).toBe(false);
+
+    const fixture = repo();
+    // Even if a model hallucinates a tool call, a greeting turn exposes no tools and needs no approval.
+    const gateway = new ScriptedGateway([
+      toolCallEvents("c1", "bash", { command: "git status" }),
+      textEvents("你好！我是 YFcode。"),
+    ]);
+    const session = makeSession(fixture, gateway);
+    const events: AgentShellEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const result = await session.send("你好");
+    expect(result?.status).toBe("completed");
+    expect(result?.text).toContain("你好！我是 YFcode。");
+    expect(gateway.requests[0]!.tools).toEqual([]);
+    expect(events.some((event) => event.type === "approval_requested")).toBe(false);
+    expect(events.some((event) => event.type === "tool_started")).toBe(false);
+  });
+
   it("streams events, runs tools, persists the session, and exposes transcript/usage", async () => {
     const fixture = repo();
     const gateway = new ScriptedGateway([

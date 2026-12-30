@@ -141,7 +141,7 @@ export class AgentLoop {
     this.#controller?.abort(new Error("interrupted"));
   }
 
-  async runTurn(userInput: string, options: { signal?: AbortSignal } = {}): Promise<TurnResult> {
+  async runTurn(userInput: string, options: { signal?: AbortSignal; disableTools?: boolean } = {}): Promise<TurnResult> {
     if (this.#running) throw new UsageError("AgentLoop 正在运行中，不能并发调用 runTurn");
     this.#running = true;
     const turnId = makeTurnId();
@@ -157,6 +157,8 @@ export class AgentLoop {
     this.#messages.push({ role: "user", content: userInput });
     const usage = { inputTokens: 0, outputTokens: 0 };
     const textParts: string[] = [];
+    const activeTools = options.disableTools ? [] : this.#tools;
+    const activeToolSchemas = options.disableTools ? [] : this.#toolSchemas;
     let steps = 0;
     let status: TurnStatus = "completed";
     let error: string | undefined;
@@ -180,7 +182,7 @@ export class AgentLoop {
           step,
           model: this.#model,
           messages: this.#messages,
-          tools: this.#toolSchemas.map((tool) => tool.name),
+          tools: activeToolSchemas.map((tool) => tool.name),
         });
 
         let assistantText = "";
@@ -192,7 +194,7 @@ export class AgentLoop {
           const stream = this.#gateway.stream({
             model: this.#model,
             messages: [...this.#messages],
-            tools: this.#toolSchemas,
+            tools: activeToolSchemas,
             signal: controller.signal,
             sessionAffinity: this.#sessionAffinity,
             ...(this.#maxOutputTokens !== undefined ? { maxOutputTokens: this.#maxOutputTokens } : {}),
@@ -269,7 +271,7 @@ export class AgentLoop {
         const results: ToolCallResult[] = [];
         for (const call of toolCalls) {
           if (controller.signal.aborted) break;
-          results.push(await this.#executeToolCall(call, controller.signal, turnId, step));
+          results.push(await this.#executeToolCall(call, controller.signal, turnId, step, activeTools));
         }
         if (results.length > 0) this.#messages.push({ role: "tool", results });
         if (controller.signal.aborted) {
@@ -325,10 +327,16 @@ export class AgentLoop {
     };
   }
 
-  async #executeToolCall(call: ModelToolCall, signal: AbortSignal, turnId: string, step: number): Promise<ToolCallResult> {
-    const tool = this.#tools.find((item) => item.name === call.name);
+  async #executeToolCall(
+    call: ModelToolCall,
+    signal: AbortSignal,
+    turnId: string,
+    step: number,
+    availableTools: ToolDefinition[],
+  ): Promise<ToolCallResult> {
+    const tool = availableTools.find((item) => item.name === call.name);
     if (!tool) {
-      const reason = `模型调用了未注册的工具: ${call.name}（可用工具: ${this.#tools.map((item) => item.name).join(", ")}）`;
+      const reason = `模型调用了未注册的工具: ${call.name}（可用工具: ${availableTools.map((item) => item.name).join(", ") || "本轮无工具"}）`;
       this.#log("tool.rejected", { turnId, step, toolCallId: call.id, toolName: call.name, reason });
       this.#observer?.onToolRejected?.({ toolName: call.name, reason });
       return { toolCallId: call.id, toolName: call.name, content: reason, isError: true };

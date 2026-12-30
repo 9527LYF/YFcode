@@ -41,6 +41,8 @@ export function buildWorkerSystemPrompt(options: WorkerPromptOptions): string {
       "5. 不要索取或输出任何密钥、token、密码；不要试图绕过审批。",
       "6. 工具失败时阅读错误信息并调整；同一个错误不要反复用同样方式重试。",
       "7. 完成后用与用户相同的语言（通常中文）简洁总结：改了什么、验证了什么、还有什么遗留风险或未决问题。",
+      "8. 遇到问候、寒暄、感谢、自我介绍类消息（如“你好”“hi”“谢谢”“你是谁”），直接用文字回复，不要调用任何工具，也不要读取仓库或运行命令。",
+      "9. 只读查看代码时优先使用 read_file/glob/grep，不要用 bash 运行 git status、ls、Get-ChildItem、cat、echo 等做例行探测；确实需要 shell 时尽量使用单条简单命令，避免用分号、&& 或管道拼接多条命令（复合命令会反复触发人工审批）。",
     ].join("\n"),
   ];
   if (agentsMd) {
