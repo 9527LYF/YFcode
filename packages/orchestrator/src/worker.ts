@@ -18,6 +18,8 @@ export interface WorkerRunInput {
   branch: string;
   baseCommit: string;
   feedback?: string;
+  /** Optional extra system-prompt instructions (e.g. unattended mode constraints). */
+  extraInstructions?: string;
   signal?: AbortSignal;
 }
 
@@ -124,10 +126,14 @@ export class NativeWorkerRunner implements WorkerRunner {
         ...(input.contract.permissions?.allowedCommands ?? []),
       ],
     });
+    const extraInstructions = [
+      renderContractBrief(input.contract, input.feedback),
+      ...(input.extraInstructions && input.extraInstructions.trim().length > 0 ? [input.extraInstructions.trim()] : []),
+    ].join("\n\n");
     const systemPrompt = buildWorkerSystemPrompt({
       repoRoot: input.worktreePath,
       mode: "worker",
-      extraInstructions: renderContractBrief(input.contract, input.feedback),
+      extraInstructions,
     });
     const loop = new AgentLoop({
       gateway: options.gateway,

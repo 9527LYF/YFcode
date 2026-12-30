@@ -72,13 +72,13 @@ function sampleAttempt(runId = "run_1", taskId = "T1", id = "attempt_1"): Attemp
 }
 
 describe("Ledger events", () => {
-  it("uses WAL journal mode and records schema version 1", () => {
+  it("uses WAL journal mode and records schema version 2", () => {
     const dbFile = tempDb();
     const ledger = new Ledger(dbFile);
     ledger.close();
     const raw = new Database(dbFile, { readonly: true });
     expect(raw.pragma("journal_mode", { simple: true })).toBe("wal");
-    expect(Number(raw.pragma("user_version", { simple: true }))).toBe(1);
+    expect(Number(raw.pragma("user_version", { simple: true }))).toBe(2);
     raw.close();
   });
 
@@ -267,5 +267,79 @@ describe("Ledger transactions and projections", () => {
       expect((error as RuntimeError).message).toContain("无法打开事件账本");
       expect((error as RuntimeError).message).toContain(dbFile);
     }
+  });
+
+  it("migrates an existing v1 ledger in place to v2 without losing rows", () => {
+    const dbFile = tempDb();
+    const first = new Ledger(dbFile);
+    first.upsertRun(sampleRun("run_v1"));
+    first.close();
+    const raw = new Database(dbFile);
+    raw.exec("DROP TABLE inbox_items; DROP TABLE batches;");
+    raw.pragma("user_version = 1");
+    raw.close();
+
+    const migrated = new Ledger(dbFile);
+    expect(migrated.getRun("run_v1")?.id).toBe("run_v1");
+    expect(migrated.listInboxItems()).toEqual([]);
+    expect(migrated.listBatches()).toEqual([]);
+    migrated.close();
+    const check = new Database(dbFile, { readonly: true });
+    expect(Number(check.pragma("user_version", { simple: true }))).toBe(2);
+    const tables = check.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
+    expect(tables.map((row) => row.name)).toEqual(expect.arrayContaining(["inbox_items", "batches"]));
+    check.close();
+  });
+
+  it("persists inbox items and batches with filters, ordering and redaction", () => {
+    const dbFile = tempDb();
+    const canary = "sk-canary-secret-123";
+    const ledger = new Ledger(dbFile, { redactor: new Redactor().register(canary) });
+    const first = ledger.addInboxItem({
+      id: "inbox_first",
+      goal: `fix secret ${canary}`,
+      taskType: "bugfix",
+      pathsHint: ["src/a/**"],
+      createdAt: "2026-12-30T01:00:00.000Z",
+    });
+    const second = ledger.addInboxItem({
+      id: "inbox_second",
+      goal: "second",
+      dependsOn: [first.id],
+      createdAt: "2026-12-30T02:00:00.000Z",
+    });
+    expect(ledger.listInboxItems().map((item) => item.id)).toEqual(["inbox_first", "inbox_second"]);
+    expect(ledger.getInboxItem(second.id)?.dependsOn).toEqual(["inbox_first"]);
+    ledger.upsertInboxItem({ ...first, state: "needs_you", reason: `needs approval ${canary}` });
+    expect(ledger.listInboxItems({ state: "needs_you" }).map((item) => item.id)).toEqual(["inbox_first"]);
+    expect(ledger.getInboxItem("inbox_first")?.goal).not.toContain(canary);
+    expect(ledger.getInboxItem("inbox_first")?.reason).not.toContain(canary);
+    expect(ledger.removeInboxItem("inbox_second")).toBe(true);
+    expect(ledger.getInboxItem("inbox_second")).toBeUndefined();
+
+    const batch = ledger.createBatch({
+      id: "batch_test",
+      repoRoot: "D:\\demo",
+      itemIds: ["inbox_first"],
+      budgetMinutes: 15,
+      maxCostUsd: 2.5,
+      concurrency: 2,
+      ceiling: { allowProtectedPaths: ["package.json"], allowNetwork: false, allowedCommands: ["pnpm test"] },
+    });
+    expect(ledger.getBatch(batch.id)).toMatchObject({
+      id: "batch_test",
+      status: "created",
+      itemIds: ["inbox_first"],
+      budgetMinutes: 15,
+      maxCostUsd: 2.5,
+      ceiling: { allowProtectedPaths: ["package.json"], allowNetwork: false, allowedCommands: ["pnpm test"] },
+    });
+    ledger.upsertBatch({ ...batch, status: "settled", reportJson: JSON.stringify({ version: 1, note: canary }) });
+    const stored = ledger.getBatch("batch_test");
+    expect(stored?.status).toBe("settled");
+    expect(stored?.reportJson).not.toContain(canary);
+    expect(ledger.listBatches("D:\\demo")).toHaveLength(1);
+    expect(ledger.listBatches("D:\\other")).toHaveLength(0);
+    ledger.close();
   });
 });

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FlightState } from "@yfcode/contracts";
 import { Ledger, savePolicyConfig, SessionLog, UsageError } from "@yfcode/core";
 import type { ModelStreamEvent } from "@yfcode/engine";
-import { runConvoy } from "../src/index.js";
+import { normalizeContractAllowedCommands, runConvoy } from "../src/index.js";
 import {
   ScriptedGateway,
   dispatchCall,
@@ -56,6 +56,14 @@ function commitFile(fixture: ConvoyRepoFixture, relativePath: string, content: s
 }
 
 describe("Convoy orchestration (native worker)", () => {
+  it("normalizes contract allowedCommands: project command names map to their command class keys", () => {
+    const fixture = repo();
+    expect(normalizeContractAllowedCommands(["test", " NODE   scripts/noop.js ", "test"], fixture.projectConfig)).toEqual([
+      "node scripts/noop.js",
+      "node tests/calc.test.js",
+    ]);
+  });
+
   it("happy path: read-only driver plans, user approves, native worker fixes in a worktree, verifier passes, user merges", async () => {
     const fixture = repo();
     const { result, driverGateway, workerGateway, logs } = await runConvoyHarness(fixture, {

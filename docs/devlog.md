@@ -259,3 +259,38 @@ $ pnpm yf init --yes
   2. `yf run --worker native "修复 src/math.js…；同时在 package.json 的 scripts 中新增 check 脚本…；请在计划权限信封中允许修改 package.json，并预授权 npm test 命令"`：真实 Driver 的 PlanCard 显示 `预授权信封：允许修改受保护路径=package.json；网络=off；免审批命令=node, npm, npm test`；用户 `y` 后 Worker 同时修改 `src/math.js` 与受保护 `package.json`，独立验证 `test` exit 0，范围为 allowedPaths 内且 **touchedProtected 为空** → verified（`attempt_2151ca8a740a`、`evidence_98798a834a61`）→ 用户 `m` 合并（`run_bbf26cd61714`）。
   3. 同一仓库新开 `yf solo "只执行 npm test 这一条命令并汇报结果；不要修改任何文件…"`：在存在 `.yf/policy.yaml` 的新 Solo 会话中，真实 Worker 调用 `npm test` 时**没有出现审批提示**，直接执行并汇报 exit 1（基线故意失败）及原因；证明持久白名单对新会话生效。说明：真实 Convoy Worker 自发使用 `npm test; echo …` 等复合命令时仍会触发逐条审批（`commandCacheKey` 对复合命令为空，符合设计）。
 - 已知边界：`permissions.network` 目前随合同声明与展示，S1 尚未实现网络隔离/代理强制；权限信封只能精确移除 `mustNotEdit` 中的同名保护项并预授权非危险命令类，不能绕过危险命令黑盒、仓库外写入或 git 内部保护。
+
+## S1.3 · 任务收件箱与批量车队（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/contracts`：新增 `inboxItemStateSchema`（`queued|working|merged|needs_you|blocked|failed|cancelled`）、`batchStatusSchema`、`batchCeilingSchema`；`newId` 增加 `inbox_`/`batch_` 前缀；`EVENT_TYPES` 增加 `inbox.item_added/removed`、`batch.started/item_started/item_settled/settled/report_created`、`budget.exceeded`、`policy.auto_approved`、`decision.auto_retry`；`flightDecisionSchema.by` 增加 `policy`；`taskPermissionsSchema` 各字段补充 `.describe()`，明确 `allowedCommands` 可填命令类或项目命令名。
+- `@yfcode/core` Ledger schema **v2**（`user_version=2` 增量迁移，v1 账本原数据保留）：
+  - 新表 `inbox_items`（goal/task_type/paths_hint_json/depends_on_json/state/reason/run_id/batch_id/result_ref/时间戳）与 `batches`（repo_root/item_ids_json/budget_minutes/max_cost_usd/concurrency/ceiling_json/status/report_json/时间戳）；
+  - 新方法 `addInboxItem/upsertInboxItem/getInboxItem/listInboxItems/removeInboxItem`、`createBatch/upsertBatch/getBatch/listBatches`；写入经过 `Redactor`；`listInboxItems` 按创建顺序（`created_at,rowid`）。
+- 无人值守 `ConvoySession`（S1.2 权限信封之上）：
+  - `RunConvoyOptions.unattended = { policy: ceiling }`；计划批准前检查 `permissions` 与生效 `mustNotEdit` 是否全部落在 ceiling 内（受保护路径按 `--allow-protected` glob 覆盖，网络非 off 需要 `--allow-network`，`allowedCommands` 必须在批次命令天花板内），命中则由 `by:"policy"` 自动批准并写 `policy.auto_approved` 事件，越界则 `policy.denied` 并中止本条目为 `needs_you`（不阻塞其他条目）；
+  - `permissions.allowedCommands` 支持项目命令名（如 `test`）在冻结时换算成 `commandCacheKey` 命令类（`normalizeContractAllowedCommands`），修复真实 Driver 把 `test` 当命令类导致误判越界的问题；
+  - 无人值守 Worker 预授权合并项目 `.yf/policy.yaml`、合同 `permissions.allowedCommands` 与批次 ceiling 命令；approver 对 ceiling 内非危险命令自动允许，对任何 ceiling 外/危险命令中止条目为 `needs_you`；Worker system prompt 附加无人值守约束（只用文件工具与预授权简单命令，避免复合命令/选项开关）；
+  - `ask_user` 在无人值守下不等待，直接中止条目为 `needs_you`；验证 verified 后停在 `result_ready` 交回 BatchRunner 合并到批次集成分支，非 verified（needs_review/rejected/error）由 BatchRunner 映射为 needs_you/blocked/failed；`ConvoyResult.needsYouReason` 透传中止原因。
+- `@yfcode/orchestrator` 新增 `batch.ts`（`runBatch`、`evaluateBatchConcurrency`、`pathsHintsOverlap`）与 `inbox-cards.ts`（`renderTodoList`、`renderBatchList`、`renderBatchReport`）：
+  - 取出全部 `queued` 条目按创建顺序做依赖拓扑调度（依赖失败/阻塞/needs_you → 依赖者 `blocked(dependency_blocked)`；环/无法满足同样安全阻塞）；
+  - `concurrency=2` 保守校验：所有条目 `pathsHint` 非空且两两不重叠才并行，否则降级 1 并把原因写入报告（glob 按静态前缀保守比较）；
+  - 每个条目一次 `runConvoy(unattended)`；`verified` → `GitWorkspace.mergeAttemptIntoIntegration({ runId: batch.id })` 合并到 `yf/integration/<batchShort>`（冲突 `blocked(merge_conflict)`，失败 `merge_failed`）；`needs_review`→`needs_you`；`rejected`→`blocked(verification_failed)`；`error`/异常→`failed`；成功状态/原因/runId/resultRef 写回 inbox_items；
+  - 批次预算：active 墙钟（S1.3 无人值守 humanWait=0）耗尽后停止派发，未开始条目在账本保持 `queued`、报告标 `budget_exhausted`；active 条目预算到期用子 `AbortController` 中止并标 `blocked(budget_exhausted)`；`--max-cost-usd` 因订阅制费用 unknown 仅记提示；
+  - 全部结算后若有合并，在批次集成分支 worktree 执行项目 `test` 全量命令一次，日志入 artifact，结果/`integrationTestStatus` 入报告；失败标 `integration_test_failed` 且不自动回滚；
+  - `BatchReport`（version 1）持久化到 `batches.report_json`，记录 per-item state/reason/run/attempt/evidence/verdict/tokens/activeMs/humanWaitMs/merge、天花板、并发、预算、集成测试、totals、flags/notes；事件 `batch.started`、`batch.item_started`、`batch.item_settled`、`batch.settled`、`batch.report_created`。
+- CLI：
+  - `yf todo add "<goal>" [--type <t>] [--paths a,b] [--depends-on id...]`（校验类型与依赖存在）、`yf todo list`（显示状态/原因/`-` 占位）、`yf todo remove <id>`（仅 queued）；
+  - `yf inbox start [--budget-minutes N] [--max-cost-usd X] [--concurrency 1|2] [--allow-protected globs] [--allow-network] [--allow-commands classes] [--worker native|codex] [--model <id>]`：构造 ceiling（项目 `.yf/project.yaml` 命名命令的 commandCacheKey 默认加入 `allowedCommands`，再并 `--allow-commands`），打印 BatchReport、分支与 `yf inbox show` 提示；SIGINT 中止当前条目并保留账本/工作树；
+  - `yf inbox list`（本仓库批次，带 merged/needs_you/blocked/failed/queued 汇总）、`yf inbox show <batchId>`（回看持久化报告）。
+
+**验证**
+
+- `pnpm typecheck` 通过；`pnpm test`：33 个测试文件、**217 通过 / 1 跳过**（218）。
+- 新增 9 个用例：`ledger.test.ts` 2 个（v1→v2 原地迁移保留原 Run 并建新表；inbox/batch CRUD、过滤、排序、脱敏与 v1 测试期望更新）；`batch.test.ts` 4 个（真实 ConvoySession 3 条目批量：2 merged + 1 needs_you 不阻塞、合并进 `yf/integration/<short>`、集成测试 passed、主检出未动、事件与账本状态正确；依赖失败传播 blocked(dependency_blocked) 且不调用依赖者 runConvoy；预算耗尽后未开始条目保持 queued + flag + maxCost 提示；并发降级与 pathsHint 重叠判断）；`inbox.test.ts` 2 个（todo add/list/remove 与校验；`inbox start` CLI 层完整批量 + `inbox list/show` + `todo list` 显示 merged/needs_you 与原因）；`convoy.test.ts` 1 个（allowedCommands 项目命令名/命令类规范化）。
+- **真实 smoke（隔离临时仓库 `yf-s1-smoke-3`，`deepseek-v4.1-flash`，独立 `YF_HOME`）**：
+  1. 第一次批量（`batch_9dcdc480a26a`）暴露两个真实问题：Driver 在目标里看到“不要运行任何命令”时提交了空 `verificationCommands`（no commands → needs_review），以及 Driver 把项目命令名 `test` 写进 `permissions.allowedCommands` 被当作非法命令类。修复：给 permissions schema 加字段描述，并在冻结时把项目命令名换算成命令类；在 smoke 目标里明确“验证命令请使用 test、Worker 不要自行运行命令”。
+  2. 第二次批量（`batch_c00bb9d3974f`，`yf inbox start --budget-minutes 10 --worker native`，收件箱 3 个 queued 独立任务，ceiling 默认：`allowProtectedPaths=[]`、`allowNetwork=false`、`allowedCommands=[node tests/basic.test.js]`）：流程无人工交互跑完 81.5s，结果 **merged=2, needs_you=1**：README 追加任务 verified → 合并 `yf/integration/c00b`（`attempt_be6759bde2d3`/`evidence_b1cf8ad2147d`，提交 `ee3821…`）；创建 `src/notes.js` 任务 verified（`attempt_35bb9c50bf06`/`evidence_63faf4c03e01`，映射后的 `allowedCommands` 在 ceiling 内）→ 合并（提交 `53fa00…`）；修改受保护 `package.json` 的任务自动规划申请 `allowProtectedPaths=["package.json"]`，因 ceiling 未开启 `--allow-protected` 被 `policy.denied` 立即中止为 `needs_you`（`run_3c90ff691d32`，原因含“受保护路径 package.json 未被批次 --allow-protected 覆盖”），未阻塞后续条目且未修改主检出。集成 worktree 全量 `test`（`node tests/basic.test.js`）exit 0（311ms），报告 `集成测试: passed`、`active 81.5s`、`humanWait 0.0s`、tokens 合计 16999 in / 2373 out、费用 unknown；主工作区 README/src 未变。
+  3. `yf inbox show batch_c00bb9d3974f` 回看报告成功；`yf todo list` 显示两条 `merged` 与一条 `needs_you` 及原因。
+- 已知边界：S1.3 的 active 计时为批次墙钟（S1.4 加入 Driver/Worker tokens 计程与 humanWait 扣除）；未开始条目预算耗尽保持 queued，需下次 `yf inbox start` 继续；`needs_you` 条目保留 run/attempt/worktree/证据供人工处理，不自动回滚已合并条目。

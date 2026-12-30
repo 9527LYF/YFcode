@@ -2,19 +2,24 @@ import Database from "better-sqlite3";
 import {
   eventPayloadSchema,
   eventTypeSchema,
+  newId,
   type AttemptStatus,
+  type BatchCeiling,
+  type BatchStatus,
   type ConcreteWorkerKind,
   type EventPayload,
   type EventRecord,
   type EventType,
   type FlightPhase,
+  type InboxItemState,
   type RunStatus,
+  type TaskType,
   type TaskStatus,
 } from "@yfcode/contracts";
 import { RuntimeError } from "./errors.js";
 import type { Redactor } from "./redactor.js";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS events (
@@ -70,6 +75,40 @@ CREATE INDEX IF NOT EXISTS idx_attempts_run ON attempts(run_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_task ON attempts(task_id);
 `;
 
+const SCHEMA_V2 = `
+CREATE TABLE IF NOT EXISTS inbox_items (
+  id TEXT PRIMARY KEY,
+  goal TEXT NOT NULL,
+  task_type TEXT,
+  paths_hint_json TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  run_id TEXT,
+  batch_id TEXT,
+  result_ref TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_items_state ON inbox_items(state, created_at);
+CREATE INDEX IF NOT EXISTS idx_inbox_items_batch ON inbox_items(batch_id);
+
+CREATE TABLE IF NOT EXISTS batches (
+  id TEXT PRIMARY KEY,
+  repo_root TEXT NOT NULL,
+  item_ids_json TEXT NOT NULL,
+  budget_minutes REAL NOT NULL,
+  max_cost_usd REAL,
+  concurrency INTEGER NOT NULL,
+  ceiling_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  report_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_batches_repo ON batches(repo_root, created_at);
+`;
+
 export interface NewEvent {
   runId?: string | null;
   type: EventType;
@@ -115,6 +154,62 @@ export interface AttemptRow {
   evidenceJson: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface InboxItemRow {
+  id: string;
+  goal: string;
+  taskType: TaskType | null;
+  pathsHint: string[];
+  dependsOn: string[];
+  state: InboxItemState;
+  reason: string | null;
+  runId: string | null;
+  batchId: string | null;
+  resultRef: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BatchRow {
+  id: string;
+  repoRoot: string;
+  itemIds: string[];
+  budgetMinutes: number;
+  maxCostUsd: number | null;
+  concurrency: number;
+  ceiling: BatchCeiling;
+  status: BatchStatus;
+  reportJson: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AddInboxItemInput {
+  id?: string;
+  goal: string;
+  taskType?: TaskType | null;
+  pathsHint?: string[];
+  dependsOn?: string[];
+  state?: InboxItemState;
+  reason?: string | null;
+  runId?: string | null;
+  batchId?: string | null;
+  resultRef?: string | null;
+  createdAt?: string;
+}
+
+export interface CreateBatchInput {
+  id?: string;
+  repoRoot: string;
+  itemIds: string[];
+  budgetMinutes: number;
+  maxCostUsd?: number | null;
+  concurrency: number;
+  ceiling: BatchCeiling;
+  status?: BatchStatus;
+  reportJson?: string | null;
+  createdAt?: string;
 }
 
 interface EventDbRow {
@@ -163,6 +258,44 @@ interface AttemptDbRow {
   evidence_json: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface InboxItemDbRow {
+  id: string;
+  goal: string;
+  task_type: string | null;
+  paths_hint_json: string;
+  depends_on_json: string;
+  state: string;
+  reason: string | null;
+  run_id: string | null;
+  batch_id: string | null;
+  result_ref: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface BatchDbRow {
+  id: string;
+  repo_root: string;
+  item_ids_json: string;
+  budget_minutes: number;
+  max_cost_usd: number | null;
+  concurrency: number;
+  ceiling_json: string;
+  status: string;
+  report_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function parseStringArray(json: string): string[] {
+  try {
+    const value = JSON.parse(json) as unknown;
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 export interface ListEventsFilter {
@@ -216,11 +349,18 @@ export class Ledger {
       );
     }
     if (current === SCHEMA_VERSION) return;
-    const migrate = db.transaction(() => {
-      db.exec(SCHEMA_V1);
-      db.pragma(`user_version = ${SCHEMA_VERSION}`);
-    });
-    migrate();
+    if (current < 1) {
+      db.transaction(() => {
+        db.exec(SCHEMA_V1);
+        db.pragma("user_version = 1");
+      })();
+    }
+    if (current < 2) {
+      db.transaction(() => {
+        db.exec(SCHEMA_V2);
+        db.pragma("user_version = 2");
+      })();
+    }
   }
 
   close(): void {
@@ -411,5 +551,202 @@ export class Ledger {
       .prepare("SELECT id FROM attempts WHERE run_id = ? ORDER BY created_at ASC, id ASC")
       .all(runId) as Array<{ id: string }>;
     return rows.map((row) => this.getAttempt(row.id)).filter((attempt): attempt is AttemptRow => attempt !== undefined);
+  }
+
+  // -------------------------------------------------------------------------
+  // S1.3: Inbox items and batches
+  // -------------------------------------------------------------------------
+
+  addInboxItem(input: AddInboxItemInput): InboxItemRow {
+    const now = input.createdAt ?? new Date().toISOString();
+    const item: InboxItemRow = {
+      id: input.id ?? newId("inbox"),
+      goal: input.goal,
+      taskType: input.taskType ?? null,
+      pathsHint: [...(input.pathsHint ?? [])],
+      dependsOn: [...(input.dependsOn ?? [])],
+      state: input.state ?? "queued",
+      reason: input.reason ?? null,
+      runId: input.runId ?? null,
+      batchId: input.batchId ?? null,
+      resultRef: input.resultRef ?? null,
+      createdAt: input.createdAt ?? now,
+      updatedAt: input.createdAt ?? now,
+    };
+    this.upsertInboxItem(item);
+    return item;
+  }
+
+  upsertInboxItem(item: InboxItemRow): void {
+    const safe = this.#redact(item);
+    this.#db
+      .prepare(
+        `INSERT INTO inbox_items (id, goal, task_type, paths_hint_json, depends_on_json, state, reason, run_id, batch_id, result_ref, created_at, updated_at)
+         VALUES (@id, @goal, @taskType, @pathsHintJson, @dependsOnJson, @state, @reason, @runId, @batchId, @resultRef, @createdAt, @updatedAt)
+         ON CONFLICT(id) DO UPDATE SET
+           goal = excluded.goal,
+           task_type = excluded.task_type,
+           paths_hint_json = excluded.paths_hint_json,
+           depends_on_json = excluded.depends_on_json,
+           state = excluded.state,
+           reason = excluded.reason,
+           run_id = excluded.run_id,
+           batch_id = excluded.batch_id,
+           result_ref = excluded.result_ref,
+           updated_at = excluded.updated_at`,
+      )
+      .run({
+        id: safe.id,
+        goal: safe.goal,
+        taskType: safe.taskType,
+        pathsHintJson: JSON.stringify(safe.pathsHint),
+        dependsOnJson: JSON.stringify(safe.dependsOn),
+        state: safe.state,
+        reason: safe.reason,
+        runId: safe.runId,
+        batchId: safe.batchId,
+        resultRef: safe.resultRef,
+        createdAt: safe.createdAt,
+        updatedAt: safe.updatedAt,
+      });
+  }
+
+  getInboxItem(id: string): InboxItemRow | undefined {
+    const row = this.#db.prepare("SELECT * FROM inbox_items WHERE id = ?").get(id) as InboxItemDbRow | undefined;
+    return row ? this.#mapInboxItem(row) : undefined;
+  }
+
+  listInboxItems(filter: { state?: InboxItemState; batchId?: string } = {}): InboxItemRow[] {
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (filter.state !== undefined) {
+      conditions.push("state = ?");
+      params.push(filter.state);
+    }
+    if (filter.batchId !== undefined) {
+      conditions.push("batch_id = ?");
+      params.push(filter.batchId);
+    }
+    let sql = "SELECT * FROM inbox_items";
+    if (conditions.length > 0) sql += ` WHERE ${conditions.join(" AND ")}`;
+    sql += " ORDER BY created_at ASC, rowid ASC";
+    const rows = this.#db.prepare(sql).all(...params) as InboxItemDbRow[];
+    return rows.map((row) => this.#mapInboxItem(row));
+  }
+
+  removeInboxItem(id: string): boolean {
+    const info = this.#db.prepare("DELETE FROM inbox_items WHERE id = ?").run(id);
+    return info.changes > 0;
+  }
+
+  #mapInboxItem(row: InboxItemDbRow): InboxItemRow {
+    return {
+      id: row.id,
+      goal: row.goal,
+      taskType: (row.task_type as TaskType | null) ?? null,
+      pathsHint: parseStringArray(row.paths_hint_json),
+      dependsOn: parseStringArray(row.depends_on_json),
+      state: row.state as InboxItemState,
+      reason: row.reason,
+      runId: row.run_id,
+      batchId: row.batch_id,
+      resultRef: row.result_ref,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  createBatch(input: CreateBatchInput): BatchRow {
+    const now = input.createdAt ?? new Date().toISOString();
+    const batch: BatchRow = {
+      id: input.id ?? newId("batch"),
+      repoRoot: input.repoRoot,
+      itemIds: [...input.itemIds],
+      budgetMinutes: input.budgetMinutes,
+      maxCostUsd: input.maxCostUsd ?? null,
+      concurrency: input.concurrency,
+      ceiling: {
+        allowProtectedPaths: [...input.ceiling.allowProtectedPaths],
+        allowNetwork: input.ceiling.allowNetwork,
+        allowedCommands: [...input.ceiling.allowedCommands],
+      },
+      status: input.status ?? "created",
+      reportJson: input.reportJson ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.upsertBatch(batch);
+    return batch;
+  }
+
+  upsertBatch(batch: BatchRow): void {
+    const safe = this.#redact(batch);
+    this.#db
+      .prepare(
+        `INSERT INTO batches (id, repo_root, item_ids_json, budget_minutes, max_cost_usd, concurrency, ceiling_json, status, report_json, created_at, updated_at)
+         VALUES (@id, @repoRoot, @itemIdsJson, @budgetMinutes, @maxCostUsd, @concurrency, @ceilingJson, @status, @reportJson, @createdAt, @updatedAt)
+         ON CONFLICT(id) DO UPDATE SET
+           repo_root = excluded.repo_root,
+           item_ids_json = excluded.item_ids_json,
+           budget_minutes = excluded.budget_minutes,
+           max_cost_usd = excluded.max_cost_usd,
+           concurrency = excluded.concurrency,
+           ceiling_json = excluded.ceiling_json,
+           status = excluded.status,
+           report_json = excluded.report_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run({
+        id: safe.id,
+        repoRoot: safe.repoRoot,
+        itemIdsJson: JSON.stringify(safe.itemIds),
+        budgetMinutes: safe.budgetMinutes,
+        maxCostUsd: safe.maxCostUsd,
+        concurrency: safe.concurrency,
+        ceilingJson: JSON.stringify(safe.ceiling),
+        status: safe.status,
+        reportJson: safe.reportJson,
+        createdAt: safe.createdAt,
+        updatedAt: safe.updatedAt,
+      });
+  }
+
+  getBatch(id: string): BatchRow | undefined {
+    const row = this.#db.prepare("SELECT * FROM batches WHERE id = ?").get(id) as BatchDbRow | undefined;
+    return row ? this.#mapBatch(row) : undefined;
+  }
+
+  listBatches(repoRoot?: string): BatchRow[] {
+    const rows = repoRoot !== undefined
+      ? (this.#db.prepare("SELECT * FROM batches WHERE repo_root = ? ORDER BY created_at ASC, rowid ASC").all(repoRoot) as BatchDbRow[])
+      : (this.#db.prepare("SELECT * FROM batches ORDER BY created_at ASC, rowid ASC").all() as BatchDbRow[]);
+    return rows.map((row) => this.#mapBatch(row));
+  }
+
+  #mapBatch(row: BatchDbRow): BatchRow {
+    let ceiling: BatchCeiling = { allowProtectedPaths: [], allowNetwork: false, allowedCommands: [] };
+    try {
+      const parsed = JSON.parse(row.ceiling_json) as Partial<BatchCeiling>;
+      ceiling = {
+        allowProtectedPaths: Array.isArray(parsed.allowProtectedPaths) ? parsed.allowProtectedPaths.filter((item): item is string => typeof item === "string") : [],
+        allowNetwork: parsed.allowNetwork === true,
+        allowedCommands: Array.isArray(parsed.allowedCommands) ? parsed.allowedCommands.filter((item): item is string => typeof item === "string") : [],
+      };
+    } catch {
+      // keep strict default ceiling if malformed
+    }
+    return {
+      id: row.id,
+      repoRoot: row.repo_root,
+      itemIds: parseStringArray(row.item_ids_json),
+      budgetMinutes: row.budget_minutes,
+      maxCostUsd: row.max_cost_usd,
+      concurrency: row.concurrency,
+      ceiling,
+      status: row.status as BatchStatus,
+      reportJson: row.report_json,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 }

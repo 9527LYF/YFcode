@@ -3,11 +3,13 @@ import { Command } from "commander";
 import { YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
 import { runDiff } from "./commands/diff.js";
+import { runInboxList, runInboxShow, runInboxStart } from "./commands/inbox.js";
 import { runPolicyAllow, runPolicyList, runPolicyRevoke } from "./commands/policy.js";
 import { runConvoyCommand } from "./commands/run.js";
 import { runResumeCommand } from "./commands/resume.js";
 import { runRunsList, runRunsShow } from "./commands/runs.js";
 import { runSolo } from "./commands/solo.js";
+import { runTodoAdd, runTodoList, runTodoRemove } from "./commands/todo.js";
 import { VERSION } from "./version.js";
 
 interface GlobalOptions {
@@ -129,6 +131,103 @@ export function createProgram(): Command {
     .action((classes: string[], _options: unknown, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
       process.exitCode = runPolicyRevoke(classes, { cwd: globals.cwd });
+    });
+
+  const todoCommand = program
+    .command("todo")
+    .description("管理任务收件箱（yf todo add/list/remove）");
+
+  todoCommand
+    .command("add <goal...>")
+    .description("向收件箱添加一个 queued 任务（默认由 yf inbox start 批量处理）")
+    .option("--type <type>", "任务类型：bugfix|feature|refactor|tests|docs|chore")
+    .option("--paths <paths>", "逗号分隔的 pathsHint（用于并发互不重叠判断）")
+    .option("--depends-on <ids...>", "依赖的收件箱条目 id（一个或多个）")
+    .action((goalParts: string[], options: { type?: string; paths?: string; dependsOn?: string[] }, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runTodoAdd(goalParts.join(" "), {
+        cwd: globals.cwd,
+        ...(options.type ? { type: options.type } : {}),
+        ...(options.paths ? { pathHints: options.paths } : {}),
+        ...(options.dependsOn ? { dependsOn: options.dependsOn } : {}),
+      });
+    });
+
+  todoCommand
+    .command("list")
+    .description("列出收件箱条目及状态（needs_you/merged/blocked/queued 等）")
+    .action((_options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runTodoList({ cwd: globals.cwd });
+    });
+
+  todoCommand
+    .command("remove <id>")
+    .description("移除一个 queued 状态的收件箱条目")
+    .action((id: string, _options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runTodoRemove(id, { cwd: globals.cwd });
+    });
+
+  const inboxCommand = program
+    .command("inbox")
+    .description("批量车队：把收件箱 queued 任务在权限天花板内无人值守执行并产出 BatchReport");
+
+  inboxCommand
+    .command("start")
+    .description("启动批次：自动规划/派单/验证/合并，越界或需人工审批的条目变 needs_you 不阻塞其余条目")
+    .option("--budget-minutes <n>", "批次 active 预算（分钟，默认 30）")
+    .option("--max-cost-usd <n>", "美元预算提示（订阅制费用 unknown，只记录不强制）")
+    .option("--concurrency <n>", "并发 1 或 2（默认 1；仅所有条目 pathsHint 非空且两两不重叠时允许 2）")
+    .option("--allow-protected <globs>", "逗号分隔：批次天花板允许修改的受保护路径/glob")
+    .option("--allow-network", "批次天花板允许任务声明网络权限", false)
+    .option("--allow-commands <classes>", "逗号分隔：额外预授权的非危险命令类（默认含项目 .yf/project.yaml 命名命令类）")
+    .option("--worker <kind>", "覆盖 Worker 类型：native 或 codex")
+    .option("--model <id>", "覆盖 Driver 模型 id")
+    .action(
+      async (
+        options: {
+          budgetMinutes?: string;
+          maxCostUsd?: string;
+          concurrency?: string;
+          allowProtected?: string;
+          allowNetwork?: boolean;
+          allowCommands?: string;
+          worker?: string;
+          model?: string;
+        },
+        command: Command,
+      ) => {
+        const globals = command.optsWithGlobals<GlobalOptions>();
+        const result = await runInboxStart({
+          cwd: globals.cwd,
+          ...(options.budgetMinutes !== undefined ? { budgetMinutes: Number(options.budgetMinutes) } : {}),
+          ...(options.maxCostUsd !== undefined ? { maxCostUsd: Number(options.maxCostUsd) } : {}),
+          ...(options.concurrency !== undefined ? { concurrency: Number(options.concurrency) } : {}),
+          ...(options.allowProtected !== undefined ? { allowProtected: options.allowProtected } : {}),
+          ...(options.allowNetwork ? { allowNetwork: true } : {}),
+          ...(options.allowCommands !== undefined ? { allowCommands: options.allowCommands } : {}),
+          ...(options.worker !== undefined ? { worker: options.worker } : {}),
+          ...(options.model !== undefined ? { model: options.model } : {}),
+        });
+        process.exitCode = result.exitCode;
+      },
+    );
+
+  inboxCommand
+    .command("list")
+    .description("列出本仓库的批量批次")
+    .action((_options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runInboxList({ cwd: globals.cwd });
+    });
+
+  inboxCommand
+    .command("show <batchId>")
+    .description("回看某个批次的 BatchReport")
+    .action((batchId: string, _options: unknown, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      process.exitCode = runInboxShow(batchId, { cwd: globals.cwd });
     });
 
   return program;

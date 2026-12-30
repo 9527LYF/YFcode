@@ -36,12 +36,16 @@ export type ChangedFile = z.infer<typeof changedFileSchema>;
 
 export const taskPermissionsSchema = z.object({
   /** Exact protected-path entries to remove from the effective mustNotEdit list. */
-  allowProtectedPaths: z.array(z.string().min(1)),
+  allowProtectedPaths: z
+    .array(z.string().min(1))
+    .describe("要从 mustNotEdit / project.protectedPaths 中放行的受保护路径条目（需与 protectedPaths 中的条目同名，例如 package.json）"),
   /** Network requirement declared by the task (S1 records it in the contract; no network sandbox yet). */
-  network: z.enum(["off", "allowlist", "on"]),
-  networkAllowlist: z.array(z.string().min(1)).optional(),
+  network: z.enum(["off", "allowlist", "on"]).describe("任务网络需求：off 为默认；非 off 在无人值守批次中需要 --allow-network"),
+  networkAllowlist: z.array(z.string().min(1)).optional().describe("network=allowlist 时允许的域名列表"),
   /** Non-dangerous command classes pre-authorized for this task (commandCacheKey form, e.g. "pnpm test"). */
-  allowedCommands: z.array(z.string().min(1)),
+  allowedCommands: z
+    .array(z.string().min(1))
+    .describe("预授权的非危险命令类（如 \"pnpm test\"、\"node tests/a.js\"）；也可填写项目命令名（如 \"test\"），冻结时会换算为命令类"),
 });
 export type TaskPermissions = z.infer<typeof taskPermissionsSchema>;
 
@@ -54,7 +58,7 @@ export const planTaskDraftSchema = z.object({
   files: z.array(z.string().min(1)).optional(),
   allowedPaths: z.array(z.string().min(1)).min(1),
   mustNotEdit: z.array(z.string().min(1)).optional(),
-  verificationCommands: z.array(z.string().min(1)),
+  verificationCommands: z.array(z.string().min(1)).describe("验证命令名，只能从项目 .yf/project.yaml 的 commands 中选择（通常为 test）"),
   workerKind: workerKindSchema.optional(),
   permissions: taskPermissionsSchema.optional(),
 });
@@ -280,7 +284,7 @@ export type FlightAttempt = z.infer<typeof flightAttemptSchema>;
 
 export const flightDecisionSchema = z.object({
   at: isoDateTimeSchema,
-  by: z.enum(["user", "driver"]),
+  by: z.enum(["user", "driver", "policy"]),
   type: z.string().min(1),
   detail: z.string(),
 });
@@ -355,6 +359,23 @@ export const flightStateSchema = z.object({
 export type FlightState = z.infer<typeof flightStateSchema>;
 
 // ---------------------------------------------------------------------------
+// S1.3 Inbox / Batch schemas
+// ---------------------------------------------------------------------------
+
+export const inboxItemStateSchema = z.enum(["queued", "working", "merged", "needs_you", "blocked", "failed", "cancelled"]);
+export type InboxItemState = z.infer<typeof inboxItemStateSchema>;
+
+export const batchStatusSchema = z.enum(["created", "running", "settled", "cancelled"]);
+export type BatchStatus = z.infer<typeof batchStatusSchema>;
+
+export const batchCeilingSchema = z.object({
+  allowProtectedPaths: z.array(z.string()),
+  allowNetwork: z.boolean(),
+  allowedCommands: z.array(z.string()),
+});
+export type BatchCeiling = z.infer<typeof batchCeilingSchema>;
+
+// ---------------------------------------------------------------------------
 // Event types (minimal skeleton set, v4-plan §14)
 // ---------------------------------------------------------------------------
 
@@ -383,6 +404,16 @@ export const EVENT_TYPES = [
   "policy.denied",
   "tool.rejected",
   "interrupt.received",
+  "inbox.item_added",
+  "inbox.item_removed",
+  "batch.started",
+  "batch.item_started",
+  "batch.item_settled",
+  "batch.settled",
+  "batch.report_created",
+  "budget.exceeded",
+  "policy.auto_approved",
+  "decision.auto_retry",
 ] as const;
 
 export const eventTypeSchema = z.enum(EVENT_TYPES);

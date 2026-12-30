@@ -532,6 +532,8 @@ attempts(id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, worker_kind TEXT, statu
 | `yf runs show <runId> [--verbose]` | 展示 FlightState 摘要、事件时间线、Attempt 与 EvidenceBundle（命令、退出码、范围检查、diff 路径）；`--verbose` 显示完整事件 payload（不截断摘要）。 |
 | `yf diff <attemptId>` | 从证据 artifact 输出逐行 diff 全文（S1.1 新增；结果决策时也可输入 `v` 查看）。 |
 | `yf policy list\|allow <classes...>\|revoke <classes...>` | 管理项目级持久命令审批白名单 `.yf/policy.yaml`（S1.2 新增；仅非危险命令类，新会话加载）。 |
+| `yf todo add\|list\|remove` | 管理任务收件箱（S1.3 新增；add 支持 `--type/--paths/--depends-on`，list 显示状态与原因，remove 仅 queued）。 |
+| `yf inbox start\|list\|show <batchId>` | 无人值守批量车队与 BatchReport（S1.3 新增；`start` 支持 `--budget-minutes/--max-cost-usd/--concurrency/--allow-protected/--allow-network/--allow-commands/--worker/--model`）。 |
 
 **PlanCard（终端示意）**
 

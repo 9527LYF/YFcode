@@ -7,6 +7,7 @@ import {
   planDraftSchema,
   shortId,
   type AttemptStatus,
+  type BatchCeiling,
   type ConcreteWorkerKind,
   type DeliverableEnvelope,
   type EvidenceBundle,
@@ -42,6 +43,7 @@ import {
 } from "@yfcode/core";
 import {
   AgentLoop,
+  commandCacheKey,
   createDriverReadTools,
   ToolPolicy,
   type AgentObserver,
@@ -50,7 +52,15 @@ import {
   type ToolDefinition,
   type ToolExecutionResult,
 } from "@yfcode/engine";
-import { GitWorkspace, SetupCache, computeSetupCacheKey, runArgv, scrubEnv, type CollectSubmissionResult } from "@yfcode/workspace";
+import {
+  checkScope,
+  GitWorkspace,
+  SetupCache,
+  computeSetupCacheKey,
+  runArgv,
+  scrubEnv,
+  type CollectSubmissionResult,
+} from "@yfcode/workspace";
 import { CodexWorkerRunner } from "@yfcode/adapter-codex";
 import { buildFlightBriefing } from "./briefing.js";
 import { renderPlanCard, renderResultCard } from "./cards.js";
@@ -95,6 +105,13 @@ export interface ConvoyCallbacks {
   askUser(input: AskUserInput): Promise<string>;
 }
 
+/** Permission ceiling used by unattended batch runs (S1.3). */
+export type UnattendedPolicy = BatchCeiling;
+
+export interface UnattendedOptions {
+  policy: UnattendedPolicy;
+}
+
 export interface RunConvoyOptions {
   repoRoot: string;
   goal: string;
@@ -115,6 +132,8 @@ export interface RunConvoyOptions {
   signal?: AbortSignal;
   /** Extra worker runners, e.g. codex added in M4. Native is always available. */
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
+  /** When present, plan/result/approval decisions are made automatically inside this ceiling; outside it the run stops with needsYouReason. */
+  unattended?: UnattendedOptions;
 }
 
 export interface ConvoyResult {
@@ -124,6 +143,8 @@ export interface ConvoyResult {
   attempts: AttemptRow[];
   evidence?: EvidenceBundle;
   exitCode: number;
+  /** Set when unattended execution stopped because a human decision is required. */
+  needsYouReason?: string;
 }
 
 const taskDispatchSchema = z.object({
@@ -172,6 +193,20 @@ function errorMessage(error: unknown): string {
 
 function truncateTail(text: string, max: number): string {
   return text.length <= max ? text : `…${text.slice(-max)}`;
+}
+
+/** Maps project command names to command-class keys, then normalizes every requested class. */
+export function normalizeContractAllowedCommands(classes: readonly string[], project: ProjectConfig): string[] {
+  const mapped = classes.map((requested) => {
+    const trimmed = requested.trim();
+    const command = project.commands[trimmed];
+    if (command) {
+      const key = commandCacheKey(command.argv.join(" "));
+      if (key !== undefined) return key;
+    }
+    return trimmed;
+  });
+  return [...new Set(mapped.map((item) => normalizePolicyCommandClass(item)))].sort();
 }
 
 /**
@@ -306,9 +341,11 @@ class ConvoySession {
   readonly #artifacts: ArtifactStore;
   readonly #runners: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
   readonly #taskState = new Map<string, { rowId: string; contract: TaskContract }>();
-  readonly #signal?: AbortSignal;
+  readonly #internalAbort = new AbortController();
+  readonly #signal: AbortSignal;
   readonly #setupCache: SetupCache;
   readonly #projectApprovalCommands: string[];
+  readonly #unattendedApprover?: Approver;
 
   #workspace!: GitWorkspace;
   #runId = "";
@@ -319,14 +356,27 @@ class ConvoySession {
   #driverLog?: SessionLog;
   #driverLoop?: AgentLoop;
   #driverSessionId?: string;
+  #needsYouReason?: string;
 
   constructor(options: RunConvoyOptions, ledger: Ledger, artifacts: ArtifactStore) {
     this.#options = options;
     this.#ledger = ledger;
     this.#artifacts = artifacts;
-    this.#signal = options.signal;
+    this.#signal = options.signal ? AbortSignal.any([options.signal, this.#internalAbort.signal]) : this.#internalAbort.signal;
     this.#setupCache = new SetupCache(options.paths.setupCacheDir);
     this.#projectApprovalCommands = loadPolicyConfig(path.resolve(options.repoRoot)).approvals.commands;
+    if (options.unattended) {
+      const ceiling = options.unattended.policy;
+      this.#unattendedApprover = async (request) => {
+        if (!request.danger && request.cacheKey && ceiling.allowedCommands.includes(request.cacheKey)) {
+          return "allow_session";
+        }
+        const target = request.command ?? request.targetPath ?? request.toolName;
+        this.#markNeedsYou(`Worker 需要人工审批：${target}（${request.reason}）`);
+        return "deny";
+      };
+    }
+    const workerApprover = this.#unattendedApprover ?? options.approver;
     const workerObserver = options.observerFor?.("worker");
     const nativeRunner = new NativeWorkerRunner({
       gateway: options.gatewayFor("worker", options.workerModel),
@@ -335,8 +385,11 @@ class ConvoySession {
       artifacts,
       redactor: options.redactor,
       sessionsDir: options.paths.sessionsDir,
-      projectApprovalCommands: this.#projectApprovalCommands,
-      ...(options.approver ? { approver: options.approver } : {}),
+      projectApprovalCommands: [
+        ...this.#projectApprovalCommands,
+        ...(options.unattended ? options.unattended.policy.allowedCommands : []),
+      ],
+      ...(workerApprover ? { approver: workerApprover } : {}),
       ...(workerObserver ? { observer: workerObserver } : {}),
     });
     const codexModel = options.config.models.codex.trim();
@@ -651,7 +704,13 @@ class ConvoySession {
       attempts,
       ...(evidence ? { evidence } : {}),
       exitCode,
+      ...(this.#needsYouReason ? { needsYouReason: this.#needsYouReason } : {}),
     };
+  }
+
+  #markNeedsYou(reason: string): void {
+    if (!this.#needsYouReason) this.#needsYouReason = reason;
+    if (!this.#internalAbort.signal.aborted) this.#internalAbort.abort();
   }
 
   #finishRun(status: RunStatus, phase: FlightPhase, eventType: "run.completed" | "state.changed", payload: Record<string, unknown>): void {
@@ -698,6 +757,10 @@ class ConvoySession {
         risk: "orchestrate",
         execute: async (args) => {
           const input = args as z.infer<typeof askUserSchema>;
+          if (this.#options.unattended) {
+            this.#markNeedsYou(`Driver 请求用户澄清：${input.question}`);
+            return { content: "无人值守批次无法向用户提问，本条目已中止并等待人工处理（needs_you）。", isError: true };
+          }
           const answer = await this.#options.callbacks.askUser({
             runId: this.#runId,
             question: input.question,
@@ -742,15 +805,13 @@ class ConvoySession {
     let permissions: TaskPermissions | undefined;
     if (draftTask.permissions) {
       const allowedCommands: string[] = [];
-      for (const commandClass of draftTask.permissions.allowedCommands) {
-        try {
-          allowedCommands.push(normalizePolicyCommandClass(commandClass));
-        } catch (error) {
-          return {
-            content: `permissions.allowedCommands 非法：${errorMessage(error)}。请使用命令类（例如 "pnpm test"），不要包含选项开关或 shell 链接。`,
-            isError: true,
-          };
-        }
+      try {
+        allowedCommands.push(...normalizeContractAllowedCommands(draftTask.permissions.allowedCommands, project));
+      } catch (error) {
+        return {
+          content: `permissions.allowedCommands 非法：${errorMessage(error)}。请使用命令类（例如 "pnpm test"）或项目命令名（例如 "test"），不要包含选项开关或 shell 链接。`,
+          isError: true,
+        };
       }
       const allowProtectedPaths = [
         ...new Set(draftTask.permissions.allowProtectedPaths.map((item) => item.trim()).filter((item) => item.length > 0)),
@@ -765,7 +826,7 @@ class ConvoySession {
               ],
             }
           : {}),
-        allowedCommands: [...new Set(allowedCommands)].sort(),
+        allowedCommands,
       };
     }
     const allowedProtected = new Set(permissions?.allowProtectedPaths ?? []);
@@ -822,6 +883,25 @@ class ConvoySession {
       contract,
       projectConfig: project,
     });
+    if (this.#options.unattended) {
+      const violation = this.#unattendedPlanViolation(contract);
+      if (violation) {
+        this.#markNeedsYou(`计划超出批次权限天花板：${violation}`);
+        const at = nowIso();
+        this.#ledger.withTransaction(() => {
+          this.#commit([
+            {
+              runId: this.#runId,
+              type: "policy.denied",
+              payload: { taskId: contract.taskId, contractId: contract.id, reason: violation, source: "unattended_ceiling" },
+              createdAt: at,
+            },
+          ]);
+        });
+        return { content: `无人值守策略拒绝该计划（${violation}）。本条目已中止并等待人工处理（needs_you）。`, isError: true };
+      }
+      return { content: this.#applyPlanDecision(draft, contract, { approved: true }, "policy") };
+    }
     const decision = await this.#options.callbacks.confirmPlan({
       runId: this.#runId,
       goal: this.#options.goal,
@@ -833,8 +913,51 @@ class ConvoySession {
     return { content: this.#applyPlanDecision(draft, contract, decision) };
   }
 
+  #coveredByCeiling(requirement: string, ceiling: readonly string[]): boolean {
+    if (ceiling.includes(requirement)) return true;
+    if (ceiling.length === 0) return false;
+    if (/[*?[\]{}!]/.test(requirement)) return false;
+    return checkScope([requirement], ceiling, []).withinAllowed;
+  }
+
+  #unattendedPlanViolation(contract: TaskContract): string | undefined {
+    const unattended = this.#options.unattended;
+    if (!unattended) return undefined;
+    const ceiling = unattended.policy;
+    const permissions = contract.permissions;
+    for (const entry of permissions?.allowProtectedPaths ?? []) {
+      if (!this.#coveredByCeiling(entry, ceiling.allowProtectedPaths)) {
+        return `受保护路径 ${entry} 未被批次 --allow-protected 覆盖`;
+      }
+    }
+    const removedProjectProtected = this.#options.projectConfig.protectedPaths.filter(
+      (pattern) => !contract.scope.mustNotEdit.includes(pattern),
+    );
+    for (const pattern of removedProjectProtected) {
+      if (!this.#coveredByCeiling(pattern, ceiling.allowProtectedPaths)) {
+        return `受保护路径 ${pattern} 未被批次 --allow-protected 覆盖`;
+      }
+    }
+    if (permissions) {
+      if (permissions.network !== "off" && !ceiling.allowNetwork) {
+        return `网络权限 ${permissions.network} 需要批次 --allow-network`;
+      }
+      for (const commandClass of permissions.allowedCommands) {
+        if (!ceiling.allowedCommands.includes(commandClass)) {
+          return `预授权命令 ${commandClass} 不在批次 --allow-commands / 项目命令天花板内`;
+        }
+      }
+    }
+    return undefined;
+  }
+
   /** Applies an approve/reject decision to the pending plan draft & contract, persisting flight state and ledger events. */
-  #applyPlanDecision(draft: PlanDraft, contract: TaskContract, decision: { approved: boolean; reason?: string }): string {
+  #applyPlanDecision(
+    draft: PlanDraft,
+    contract: TaskContract,
+    decision: { approved: boolean; reason?: string },
+    actor: "user" | "policy" = "user",
+  ): string {
     const draftTask = draft.tasks[0]!;
     const now = nowIso();
     if (decision.approved) {
@@ -854,12 +977,29 @@ class ConvoySession {
       this.#flight.contracts.push(contract);
       this.#flight.pending = null;
       this.#flight.phase = "ready";
-      this.#flight.decisions.push({ at: approvedAt, by: "user", type: "plan.approved", detail: `${draftTask.taskId} 合同冻结` });
-      this.#flight.nextAction = `用户已确认计划并冻结合同 ${contract.id}（taskId="${draftTask.taskId}"）；请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`;
+      this.#flight.decisions.push({
+        at: approvedAt,
+        by: actor,
+        type: actor === "policy" ? "policy.auto_approved" : "plan.approved",
+        detail: `${draftTask.taskId} 合同冻结`,
+      });
+      this.#flight.nextAction = `${
+        actor === "policy" ? "策略已自动批准（unattended ceiling）" : "用户已确认计划并"
+      }冻结合同 ${contract.id}（taskId="${draftTask.taskId}"）；请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`;
       this.#run.status = "ready";
       this.#ledger.withTransaction(() => {
         this.#ledger.upsertTask(taskRow);
-        this.#commit([
+        const events: NewEvent[] = [
+          ...(actor === "policy"
+            ? [
+                {
+                  runId: this.#runId,
+                  type: "policy.auto_approved" as const,
+                  payload: { contractId: contract.id, taskId: contract.taskId, source: "unattended_ceiling" },
+                  createdAt: approvedAt,
+                },
+              ]
+            : []),
           {
             runId: this.#runId,
             type: "contract.frozen",
@@ -867,16 +1007,17 @@ class ConvoySession {
             createdAt: approvedAt,
           },
           { runId: this.#runId, type: "state.changed", payload: { entity: "run", from: "awaiting_plan_approval", to: "ready" }, createdAt: approvedAt },
-        ]);
+        ];
+        this.#commit(events);
       });
-      return `计划已由用户确认，合同已冻结：${contract.id}（taskId="${draftTask.taskId}"，Worker=${contract.worker.kind}）。下一步请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`;
+      return `计划已由${actor === "policy" ? "策略" : "用户"}确认，合同已冻结：${contract.id}（taskId="${draftTask.taskId}"，Worker=${contract.worker.kind}）。下一步请调用 task_dispatch(taskId="${draftTask.taskId}") 派发任务。`;
     }
 
     const rejectedAt = nowIso();
     const reason = decision.reason?.trim() || "未说明原因";
     this.#flight.pending = null;
     this.#flight.phase = "planning";
-    this.#flight.decisions.push({ at: rejectedAt, by: "user", type: "plan.rejected", detail: reason });
+    this.#flight.decisions.push({ at: rejectedAt, by: actor, type: "plan.rejected", detail: reason });
     this.#flight.nextAction = "根据用户的拒绝原因修改计划并重新调用 plan_submit";
     this.#run.status = "planning";
     this.#ledger.withTransaction(() => {
@@ -1071,6 +1212,12 @@ class ConvoySession {
           baseCommit: this.#baseCommit,
           ...(this.#signal ? { signal: this.#signal } : {}),
           ...(args.feedback !== undefined && args.feedback.trim().length > 0 ? { feedback: args.feedback } : {}),
+          ...(this.#options.unattended
+            ? {
+                extraInstructions:
+                  "当前为无人值守（unattended）批次：只使用文件工具和在权限天花板内预授权的简单命令；不要使用复合命令、管道、重定向、选项开关或任何危险命令。任何需要人工审批的调用都会中止本条目并标记为 needs_you。请按合同完成并在结束时简要总结。",
+              }
+            : {}),
         });
       } catch (error) {
         outcome = { status: "failed", summary: errorMessage(error), durationMs: 0, error: errorMessage(error) };
@@ -1267,6 +1414,14 @@ class ConvoySession {
     while (true) {
       const turn = await this.#driverLoop!.runTurn(nextInput, this.#signal ? { signal: this.#signal } : {});
       nextInput = "";
+      if (this.#needsYouReason) {
+        this.#finishRun("cancelled", "cancelled", "state.changed", {
+          entity: "run",
+          to: "cancelled",
+          reason: `needs_you: ${this.#needsYouReason}`,
+        });
+        return this.#result(1);
+      }
       if (turn.status === "error") {
         this.#finishRun("failed", "failed", "state.changed", { entity: "run", to: "failed", reason: `driver_error: ${turn.error ?? "未知错误"}` });
         return this.#result(1);
@@ -1328,6 +1483,19 @@ class ConvoySession {
     }
     const contract = entry.contract;
     const cardText = renderResultCard({ runId: this.#runId, contract, attemptId: attemptRow.id, evidence });
+    if (this.#options.unattended) {
+      if (evidence.verdict === "verified") {
+        // Leave the verified result at result_ready/pending=merge_decision so BatchRunner can merge the
+        // attempt branch into the batch integration branch (yf/integration/<batchShort>).
+        return { stop: true, exitCode: 0 };
+      }
+      this.#finishRun("failed", "failed", "state.changed", {
+        entity: "run",
+        to: "failed",
+        reason: `unattended_not_verified:${evidence.verdict}`,
+      });
+      return { stop: true, exitCode: 1 };
+    }
     const decision = await this.#options.callbacks.decideResult({
       runId: this.#runId,
       taskId: contract.taskId,
