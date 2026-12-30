@@ -6,12 +6,14 @@
 |---|---|---|
 | [v4-plan.md](v4-plan.md) | **唯一开发基线**：已定决策、定位、协议（TaskContract / DeliverableEnvelope / EvidenceBundle / FlightState）、架构与包结构、ModelGateway、Engine 与两个座位、工具清单、编排流程、Codex/原生 Worker、worktree、L0 验证、换脑续驾、审批与安全、SQLite 最小内核、CLI、配置、测试、骨架范围、后续路线、风险 | 现行 |
 | [s1-plan.md](s1-plan.md) | **S1 执行基线**：车队基本功（setup 缓存/diff、权限信封、收件箱批量车队、重试与计程）的范围、增量顺序与验收标准 | 现行 |
+| [s2-plan.md](s2-plan.md) | **S2 执行基线**：证据门禁（L1/L2、IntentMap、Delivery Attestation、验证瘦身）的范围、增量顺序与验收标准 | 现行 |
 | [skeleton-tasks.md](skeleton-tasks.md) | 2–3 周骨架的里程碑/逐日任务、验收演示、砍单顺序 | 现行 |
 | [agent-design.md](agent-design.md) | 给第一次了解项目的人：一句话定位、两个模式、架构图、借什么不借什么 | 现行 |
 | [adr/0001-v4-positioning-and-skeleton.md](adr/0001-v4-positioning-and-skeleton.md) | 为什么 v3 被推翻、v4 九条决策、代价与待验证项 | 已接受 |
 | [adr/0002-sqlite-driver-better-sqlite3.md](adr/0002-sqlite-driver-better-sqlite3.md) | 骨架 SQLite 驱动选用 better-sqlite3 的实测理由 | 已接受 |
 | [adr/0003-opencode-go-and-codex-windows-findings.md](adr/0003-opencode-go-and-codex-windows-findings.md) | R1/R3 实测结论：OpenCode Go 会话亲和头、Codex 0.180.0 参数/stdin/环境/Windows 沙箱边界 | 已接受 |
 | [adr/0004-s1-scope.md](adr/0004-s1-scope.md) | S1 范围、四个增量顺序与 setup 缓存/权限信封/批处理自治/预算计程的取舍 | 已接受 |
+| [adr/0005-s2-scope.md](adr/0005-s2-scope.md) | S2 范围、五个增量顺序与 L1/L2/IntentMap/Attestation/瘦身的取舍 | 已接受 |
 | [reference/source-audit-2026-12.md](reference/source-audit-2026-12.md) | 5 个开源项目逐条核对结果与修正、本机环境/CLI/OpenCode Go 实测事实 | 只读参考 |
 | [reference/v3-three-innovations-plan.md](reference/v3-three-innovations-plan.md) | v3 原文归档：源码研读细节、13 项创新、Phase 2–4 详细设计储备 | 归档（不再作范围依据） |
 
