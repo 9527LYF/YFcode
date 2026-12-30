@@ -382,3 +382,18 @@ $ pnpm yf init --yes
 
 - `pnpm typecheck` 通过；`intent.test.ts` 4 个用例通过：① 两条验收条款：calc hunk 映射 C1=satisfied、C2=not_addressed，unmapped=0，ResultCard/renderIntentMap 均显示分组与 hunk；② `riskPaths=["src/calc.js"]` → IntentMap `high_risk_path`，verdict=needs_review；③ Worker 在 tests 新增 `.skip` 测试 → `integrityViolations: test_weakened:tests/skip.test.js` 与 IntentMap scopeRisks，needs_review；④ 多文件 patch hunk 解析确定性（file/hunkId/added/deleted）。
 - `apps/cli/test/run.test.ts` 增加 `runDiff(..., {intent:true})` 断言输出 IntentMap/[C1] satisfied/src/calc.js#0。
+
+## S2.4 · Delivery Attestation（本地可校验交付凭证）（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/orchestrator` 新增 `attestation.ts`：
+  - `DeliveryAttestation` v1（zod schema）：`bundleId/bundleDigest`、run/task、repo（root/remote?/base/head/branch）、provenance（yfVersion、driver model、workers、policyDigest、contractDigest）、verification（level、independenceTier、commands 含 exit/duration、repro/gate 摘要、totalDurationMs、envFingerprint）、scope（allowedPaths/changedFiles/outsideScope/protectedViolations）、risks（IntentMap scopeRisks + integrityViolations + infraError）、stats（tokens/duration）、issuedAt、`digest=sha256Digest(body)`；
+  - `buildDeliveryAttestation({ledger, attemptId, yfVersion})` 从账本/证据/合同/项目配置确定性构建；`verifyDeliveryAttestation` 校验 schema + digest（任一字段篡改/非法结构失败）；`renderAttestationMarkdown` 确定性输出 Verified Delivery 报告（范围/验证表/L1 repro/L2 gates/Not verified risks/Reproduce/Attestation digest）。
+- CLI：`yf attest <attemptId> [--json] [--out <file>]`（默认 Markdown；`--out` 按扩展名写 JSON/Markdown）；`yf attest verify <file>`（校验通过输出 `✓ Attestation 校验通过…`，篡改/非法抛可读错误退出非 0）；不自动 push/建 PR、不调用远程 API、未做签名。
+- IntentMap 风险与完整性违规一并进入 Attestation `risks`，验证档位/独立性 tier 如实记录。
+
+**验证**
+
+- `pnpm typecheck` 通过；`attestation.test.ts` 通过：L1 verified 任务生成的 Attestation 具有 bundleDigest=evidence.digest、level L1、deterministic tier、test exit 0、repro passed/baseline matched、changedFiles `src/calc.js`、空 risks；`verifyDeliveryAttestation` 通过 JSON 往返；Markdown 含 Verified Delivery/Verification L1/L1 repro/Reproduce/digest；篡改 tokens、替换 digest、非 v1 对象均校验失败。
+- `apps/cli/test/run.test.ts` 增加 `runAttestCreate` 写 JSON `--out` + 打印 Markdown + `runAttestVerify` 通过断言。

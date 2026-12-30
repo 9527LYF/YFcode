@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeError } from "@yfcode/core";
 import { runDiff } from "../src/commands/diff.js";
+import { runAttestCreate, runAttestVerify } from "../src/commands/attest.js";
 import { runConvoyCommand } from "../src/commands/run.js";
 import { runResumeCommand } from "../src/commands/resume.js";
 import { runRunsList, runRunsShow } from "../src/commands/runs.js";
@@ -221,6 +222,29 @@ describe("yf run / yf runs (CLI layer)", () => {
     expect(intentOut.text).toContain("IntentMap");
     expect(intentOut.text).toContain("[C1] satisfied");
     expect(intentOut.text).toContain("src/calc.js#0");
+    const attestJsonFile = path.join(fixture.base, "attestation.json");
+    const attestOut = collector();
+    expect(
+      runAttestCreate(attemptMatch![1]!, {
+        cwd: fixture.repo,
+        env: envFor(fixture),
+        paths: fixture.paths,
+        write: attestOut.write,
+        out: attestJsonFile,
+      }),
+    ).toBe(0);
+    expect(attestOut.text).toContain("## YFcode Verified Delivery");
+    expect(attestOut.text).toContain("Reproduce");
+    const verifyOut = collector();
+    expect(
+      runAttestVerify(attestJsonFile, {
+        cwd: fixture.repo,
+        env: envFor(fixture),
+        paths: fixture.paths,
+        write: verifyOut.write,
+      }),
+    ).toBe(0);
+    expect(verifyOut.text).toContain("Attestation 校验通过");
     expect(() =>
       runDiff("attempt_doesnotexist", { cwd: fixture.repo, env: envFor(fixture), paths: fixture.paths, write: () => {} }),
     ).toThrow(RuntimeError);

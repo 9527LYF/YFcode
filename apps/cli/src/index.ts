@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { YfError } from "@yfcode/core";
+import { UsageError, YfError } from "@yfcode/core";
 import { runInit } from "./commands/init.js";
+import { runAttestCreate, runAttestVerify } from "./commands/attest.js";
 import { runDiff } from "./commands/diff.js";
 import { runInboxList, runInboxShow, runInboxStart } from "./commands/inbox.js";
 import { runPolicyAllow, runPolicyList, runPolicyRevoke } from "./commands/policy.js";
@@ -229,6 +230,25 @@ export function createProgram(): Command {
     .action((batchId: string, _options: unknown, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
       process.exitCode = runInboxShow(batchId, { cwd: globals.cwd });
+    });
+
+  program
+    .command("attest <args...>")
+    .description("生成或校验 Delivery Attestation：yf attest <attemptId> [--json] [--out file] | yf attest verify <file>")
+    .option("--json", "以 JSON 输出凭证（默认 Markdown）", false)
+    .option("--out <file>", "同时写入文件（.json 写 JSON，.md 写 Markdown）")
+    .action((args: string[], options: { json?: boolean; out?: string }, command: Command) => {
+      const globals = command.optsWithGlobals<GlobalOptions>();
+      if (args[0] === "verify") {
+        if (!args[1]) throw new UsageError("用法：yf attest verify <attestation.json>");
+        process.exitCode = runAttestVerify(args[1], { cwd: globals.cwd });
+        return;
+      }
+      process.exitCode = runAttestCreate(args[0] ?? "", {
+        cwd: globals.cwd,
+        json: options.json === true,
+        ...(options.out ? { out: options.out } : {}),
+      });
     });
 
   return program;
