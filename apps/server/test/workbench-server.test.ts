@@ -31,12 +31,25 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 5000
   throw new Error("waitFor timed out");
 }
 
-function parseSse(buffer: string): Array<{ scope: string; sessionId: string; event: { type: string; [key: string]: unknown } }> {
+function parseSse(buffer: string): Array<{
+  scope: string;
+  sessionId?: string;
+  runId?: string;
+  event: { type: string; [key: string]: unknown };
+}> {
   return buffer
     .split(/\n\n/)
     .map((block) => block.trim())
     .filter((block) => block.startsWith("data: "))
-    .map((block) => JSON.parse(block.slice(6)) as { scope: string; sessionId: string; event: { type: string; [key: string]: unknown } });
+    .map(
+      (block) =>
+        JSON.parse(block.slice(6)) as {
+          scope: string;
+          sessionId?: string;
+          runId?: string;
+          event: { type: string; [key: string]: unknown };
+        },
+    );
 }
 
 describe("local workbench server (HTTP + SSE)", () => {
@@ -179,6 +192,184 @@ describe("local workbench server (HTTP + SSE)", () => {
     const inbox = await getJson("/api/inbox?cwd=" + encodeURIComponent(fixture.repo));
     expect(Array.isArray(inbox.body.batches)).toBe(true);
 
+    abort.abort();
+    await pump;
+  });
+
+  it("runs an interactive Convoy over SSE: PlanCard approve, worker approval, ResultCard merge -> completed verified run", async () => {
+    const fixture = makeConvoyRepo();
+    fixtures.push(fixture);
+    const workerGateway = new ScriptedGateway([
+      fixCalcToolCall("w1"),
+      toolCallEvents("w2", "bash", { command: "node -e \"console.log('ok')\"" }),
+      textEvents("已修复。"),
+    ]);
+    const driverGateway = new ScriptedGateway([
+      planSubmitCall(planDraft()),
+      dispatchCall(),
+      textEvents("任务完成。"),
+    ]);
+    let gatewayCall = 0;
+    const handle = await startWorkbenchServer({
+      token: "convoy-token",
+      env: { YF_HOME: fixture.paths.home, OPENCODE_API_KEY: "sk-canary-secret-123" },
+      paths: fixture.paths,
+      initialCwd: fixture.repo,
+      gatewayFactory: () => (gatewayCall++ === 0 ? workerGateway : driverGateway),
+    });
+    handles.push(handle);
+    const base = handle.url;
+    const headers = { "content-type": "application/json", "x-yf-token": "convoy-token" };
+    const abort = new AbortController();
+    const sseResponse = await fetch(`${base}/api/events?token=convoy-token`, { signal: abort.signal });
+    const reader = sseResponse.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        // aborted
+      }
+    })();
+    const startResponse = await fetch(`${base}/api/convoy/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ cwd: fixture.repo, goal: "修复 add 函数并让测试通过", worker: "native" }),
+    });
+    expect(startResponse.status).toBe(202);
+    const started = (await startResponse.json()) as { runId: string; status: string };
+    const runId = started.runId;
+    expect(runId).toMatch(/^run_/);
+    const eventsForRun = () => parseSse(sseBuffer).filter((item) => item.scope === "convoy" && item.runId === runId);
+    const nextInteraction = async (kind: string) => {
+      await waitFor(() => eventsForRun().some((item) => item.event.type === "interaction_requested" && item.event.kind === kind));
+      const found = [...eventsForRun()]
+        .reverse()
+        .find((item) => item.event.type === "interaction_requested" && item.event.kind === kind)!;
+      return found.event;
+    };
+    // PlanCard
+    const planInteraction = await nextInteraction("plan");
+    expect(planInteraction.interactionId).toBeTruthy();
+    expect((planInteraction.payload as { contract: { taskId: string } }).contract.taskId).toBe("T1");
+    const planReply = await fetch(`${base}/api/convoy/${runId}/interact`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ interactionId: planInteraction.interactionId, value: { approved: true } }),
+    });
+    expect(planReply.status).toBe(200);
+    // Worker bash approval
+    const approvalInteraction = await nextInteraction("approval");
+    expect((approvalInteraction.payload as { command: string }).command).toContain("console.log");
+    await fetch(`${base}/api/convoy/${runId}/interact`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ interactionId: approvalInteraction.interactionId, value: { decision: "allow_once" } }),
+    });
+    // ResultCard
+    const resultInteraction = await nextInteraction("result");
+    expect((resultInteraction.payload as { verdict: string }).verdict).toBe("verified");
+    const mergeReply = await fetch(`${base}/api/convoy/${runId}/interact`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ interactionId: resultInteraction.interactionId, value: { action: "merge" } }),
+    });
+    expect(mergeReply.status).toBe(200);
+    await waitFor(() => eventsForRun().some((item) => item.event.type === "finished"));
+    const finished = eventsForRun().find((item) => item.event.type === "finished")!;
+    expect((finished.event.result as { status: string }).status).toBe("completed");
+    const detailResponse = await fetch(`${base}/api/runs/${runId}`, { headers: { "x-yf-token": "convoy-token" } });
+    const detail = (await detailResponse.json()) as { run: { status: string }; attempts: Array<{ evidence: { verdict: string } }> };
+    expect(detail.run.status).toBe("completed");
+    expect(detail.attempts[0]!.evidence.verdict).toBe("verified");
+    // Reject stale interaction
+    const stale = await fetch(`${base}/api/convoy/${runId}/interact`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ interactionId: planInteraction.interactionId, value: { approved: true } }),
+    });
+    expect(stale.status).toBe(409);
+    abort.abort();
+    await pump;
+  });
+
+  it("supports desktop inbox operations (add/remove todo, policy whitelist, start batch) with SSE batch finish", async () => {
+    const fixture = makeConvoyRepo();
+    fixtures.push(fixture);
+    const workerGateway = new ScriptedGateway([fixCalcToolCall("w1"), textEvents("已修复。")]);
+    const driverGateway = new ScriptedGateway([
+      planSubmitCall(planDraft()),
+      dispatchCall(),
+      textEvents("批量任务完成。"),
+    ]);
+    let call = 0;
+    const handle = await startWorkbenchServer({
+      token: "inbox-token",
+      env: { YF_HOME: fixture.paths.home, OPENCODE_API_KEY: "sk-canary-secret-123" },
+      paths: fixture.paths,
+      initialCwd: fixture.repo,
+      gatewayFactory: () => (call++ % 2 === 0 ? workerGateway : driverGateway),
+    });
+    handles.push(handle);
+    const base = handle.url;
+    const headers = { "content-type": "application/json", "x-yf-token": "inbox-token" };
+    const post = async (route: string, body: unknown) => {
+      const response = await fetch(`${base}${route}`, { method: "POST", headers, body: JSON.stringify(body) });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    // add two todo items, remove one
+    const added1 = await post("/api/todo/add", { goal: "修复 add 函数", taskType: "bugfix", pathsHint: "src/**" });
+    expect(added1.status).toBe(200);
+    const item1 = (added1.body.item as { id: string; state: string; pathsHint: string[] });
+    expect(item1.state).toBe("queued");
+    expect(item1.pathsHint).toEqual(["src/**"]);
+    const added2 = await post("/api/todo/add", { goal: "临时任务", taskType: "docs", pathsHint: "README.md" });
+    const item2 = (added2.body.item as { id: string });
+    expect((await post("/api/todo/remove", { id: item2.id })).status).toBe(200);
+    // policy allow/revoke
+    expect((await post("/api/policy/allow", { cwd: fixture.repo, command: "pnpm test" })).body.commands).toEqual(["pnpm test"]);
+    expect((await post("/api/policy/revoke", { cwd: fixture.repo, command: "pnpm test" })).body.commands).toEqual([]);
+    // SSE for batch finish
+    const abort = new AbortController();
+    const sseResponse = await fetch(`${base}/api/events?token=inbox-token`, { signal: abort.signal });
+    const reader = sseResponse.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        // aborted
+      }
+    })();
+    const startBatch = await post("/api/inbox/start", {
+      cwd: fixture.repo,
+      budgetMinutes: 10,
+      concurrency: 1,
+      allowProtected: "",
+      allowNetwork: false,
+      allowCommands: "",
+      worker: "native",
+    });
+    expect(startBatch.status).toBe(202);
+    expect((startBatch.body.batchId as string)).toMatch(/^batch_/);
+    await waitFor(() => parseSse(sseBuffer).some((item) => item.scope === "inbox" && item.event.type === "batch_finished"), 10_000);
+    const inboxResponse = await fetch(`${base}/api/inbox?cwd=${encodeURIComponent(fixture.repo)}`, { headers: { "x-yf-token": "inbox-token" } });
+    const inbox = (await inboxResponse.json()) as { batches: Array<{ id: string; report: { totals: { merged: number } } }> };
+    expect(inbox.batches[0]!.id).toBe(startBatch.body.batchId);
+    expect(inbox.batches[0]!.report.totals.merged).toBe(1);
+    const todoResponse = await fetch(`${base}/api/todo`, { headers: { "x-yf-token": "inbox-token" } });
+    const todo = (await todoResponse.json()) as { items: Array<{ id: string; state: string }> };
+    expect(todo.items.find((item) => item.id === item1.id)?.state).toBe("merged");
     abort.abort();
     await pump;
   });

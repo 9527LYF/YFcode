@@ -482,3 +482,28 @@ S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repr
 
 - `pnpm typecheck` 通过（根 + desktop）；`apps/desktop/test/state.test.ts` 2 个用例通过（transcript 恢复、流式增量、工具开始/结束、审批事件、notice、危险/复合命令快捷键安全）；`apps/server` 测试通过；`pnpm --filter @yfcode/desktop build` 成功（Vite 产出 renderer 约 263KB JS / 25KB CSS）。
 - **Electron 真实启动 smoke**：`YF_DESKTOP_SMOKE=1` 启动 Electron 主进程 → 自动拉起本地工作台服务 → 加载 `dist/renderer/index.html` → 恢复 `yf-s3-smoke-1` 历史会话与消息；页面文本包含 YFcode/Agent Workbench/会话列表/对话流/运行状态/快捷命令/项目/最近工具，15 个按钮，`hasBrand=true`，自动退出成功。
+
+## S3.4 · Desktop 完整驾驶舱：Convoy 交互、Inbox 操作与设置（2026-12-30）— 完成
+
+**交付**
+
+- `@yfcode/orchestrator`：`RunConvoyOptions.runId?`（外部前端预生成 runId 关联 SSE 事件）；`RunBatchOptions.onBatchCreated?`（批次一创建即回调，供 HTTP 返回 batchId）。
+- `apps/server` 本地服务扩展：
+  - **Convoy 交互**：`POST /api/convoy/start`（cwd/goal/worker/model → 202 + runId 立即返回；后台运行 `runConvoy`，callbacks 把 PlanCard/ResultCard/ask_user/Worker 审批作为 interaction 通过 SSE `scope:"convoy"` 推送；observerFor 转发 driver/worker 文本与工具活动事件）；`GET /api/convoy/active?cwd=`、`GET /api/convoy/:runId`、`POST /api/convoy/:runId/interact`（校验 interactionId/kind 与 payload，过期 409）、`POST /api/convoy/:runId/interrupt`（先按默认值结束待决交互再 abort）；SSE 事件包含 `interaction_requested` / `interaction_resolved` / `activity` / `finished` / `failed` / `state`；完成/失败刷新 Runs；
+  - **Inbox 操作**：`POST /api/todo/add`（goal/taskType/pathsHint/dependsOn 校验 + `inbox.item_added`）、`POST /api/todo/remove`（仅 queued + 事件）、`POST /api/inbox/start`（预算/并发/maxCostUsd/allowProtected/allowNetwork/allowCommands/worker/model，构造 ceiling 调 `runBatch`，`onBatchCreated` 返回 batchId，完成后 SSE `scope:"inbox"` `batch_finished/batch_failed`）；
+  - **设置/策略**：`GET /api/policy?cwd=`、`POST /api/policy/allow|revoke`（复用 `.yf/policy.yaml` 与命令类规范化）。
+- `apps/desktop` 渲染层 S3.4：
+  - 侧栏新增 **Convoy 车队** 导航（运行中指示点）；Convoy 视图支持空态引导、启动弹窗（目标/Worker/Driver 模型）、实时 Driver/Worker 活动流与工具卡片、中断按钮；
+  - 交互卡片：**PlanCard**（任务/Worker/验证档位/允许路径/禁止修改/权限信封/L1 repro/L2 门禁/验证命令/brief；批准并派发 / 拒绝并附原因）、**ResultCard**（复用 EvidenceView 展示 verdict/改动/命令/范围/IntentMap/diff/Attestation；verified→合并；needs_review→二次确认人工 override；打回并填写反馈；放弃；保存退出）、`ask_user` 问答、Worker 审批卡片（复用 `ApprovalCard`）；完成后跳转 Run 详情；
+  - **Inbox 操作**：收件箱新增任务表单（goal/type/pathsHint/dependsOn）、移除 queued 条目、批量启动表单（预算/并发/Worker/allow-protected/allow-network/allow-commands），SSE `batch_finished` 自动刷新报告并 toast 提示；
+  - **项目设置弹窗**（顶栏齿轮）：展示项目路径/分支/四类模型配置；管理 `.yf/policy.yaml` 命令白名单（allow/revoke）；危险命令提示。
+  - Runs 页面增加“启动 Convoy”入口；SSE 客户端改为多 scope 分发（session/convoy/inbox）；启动 Convoy 后额外 `GET /api/convoy/:runId` 补齐启动瞬间可能错过的 pending 状态。
+
+**验证**
+
+- `pnpm typecheck`（根 + desktop）通过。
+- `pnpm test`：43 个测试文件、**254 通过 / 1 跳过（255）**。
+  - `apps/server/test/workbench-server.test.ts` 3 个用例：原聊天/SSE/审批/Runs/Attestation；**Convoy 交互 SSE 全链路**（PlanCard 批准 → Worker bash 审批 allow_once → ResultCard verified merge → finished → Run detail completed/verified；过期 interaction 返回 409）；**Inbox/策略 API**（todo add/list/remove、policy allow/revoke、启动 batch → SSE batch_finished → BatchReport merged=1 → todo 状态变 merged）。
+  - `apps/desktop/test/state.test.ts` 3 个用例：Chat reducer/审批快捷键 + Convoy activity 合并、工具状态、Plan interaction、finished 状态。
+- Vite 构建成功（renderer JS 约 287KB / CSS 29KB）。
+- **Electron 启动 smoke**：加载新界面成功，页面文本包含 `Convoy 车队` 导航、会话、对话、运行状态/快捷命令/项目面板，17 个按钮，`hasBrand=true`，正常自动退出。

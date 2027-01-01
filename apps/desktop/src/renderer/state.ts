@@ -68,6 +68,182 @@ export interface UiChat {
   nextId: number;
 }
 
+export interface ConvoyActivity {
+  id: number;
+  role: "driver" | "worker";
+  kind: "text" | "tool" | "notice";
+  text: string;
+  callId?: string;
+  name?: string;
+  summary?: string;
+  status?: "running" | "done" | "error";
+  durationMs?: number;
+  preview?: string;
+  level?: "info" | "warn" | "error";
+}
+
+export interface UiConvoy {
+  runId: string;
+  goal: string;
+  status: "running" | "waiting" | "finished" | "failed";
+  pending: { interactionId: string; kind: "plan" | "result" | "question" | "approval"; payload: Record<string, unknown> } | null;
+  activities: ConvoyActivity[];
+  result?: { runId: string; status: string; phase: string; exitCode: number };
+  error?: string;
+  nextId: number;
+}
+
+export function createUiConvoy(run: {
+  runId: string;
+  goal: string;
+  status: UiConvoy["status"];
+  pending?: UiConvoy["pending"];
+  result?: UiConvoy["result"];
+  error?: string;
+}): UiConvoy {
+  return {
+    runId: run.runId,
+    goal: run.goal,
+    status: run.status,
+    pending: run.pending ?? null,
+    activities: [],
+    ...(run.result ? { result: run.result } : {}),
+    ...(run.error ? { error: run.error } : {}),
+    nextId: 1,
+  };
+}
+
+export function reduceConvoyEvent(convoy: UiConvoy, event: SessionEventDto): UiConvoy {
+  switch (event.type) {
+    case "state": {
+      const state = event.state as {
+        status: UiConvoy["status"];
+        pending?: UiConvoy["pending"];
+        result?: UiConvoy["result"];
+        error?: string;
+      };
+      return {
+        ...convoy,
+        status: state.status,
+        pending: state.pending ?? convoy.pending,
+        ...(state.result ? { result: state.result } : {}),
+        ...(state.error ? { error: state.error } : {}),
+      };
+    }
+    case "interaction_requested":
+      return {
+        ...convoy,
+        status: "waiting",
+        pending: {
+          interactionId: event.interactionId as string,
+          kind: event.kind as NonNullable<UiConvoy["pending"]>["kind"],
+          payload: event.payload as Record<string, unknown>,
+        },
+      };
+    case "interaction_resolved":
+      return { ...convoy, pending: null, status: "running" };
+    case "finished": {
+      const result = event.result as UiConvoy["result"];
+      return { ...convoy, status: "finished", pending: null, ...(result ? { result } : {}) };
+    }
+    case "failed":
+      return { ...convoy, status: "failed", pending: null, error: event.error as string };
+    case "activity": {
+      const role = (event.role as "driver" | "worker") ?? "driver";
+      const kind = event.kind as string;
+      if (kind === "text") {
+        const text = (event.text as string) ?? "";
+        const last = convoy.activities[convoy.activities.length - 1];
+        if (last && last.role === role && last.kind === "text" && last.text.length < 6000) {
+          const activities = [...convoy.activities];
+          activities[activities.length - 1] = { ...last, text: last.text + text };
+          return { ...convoy, activities };
+        }
+        const id = convoy.nextId;
+        return {
+          ...convoy,
+          nextId: id + 1,
+          activities: [...convoy.activities, { id, role, kind: "text", text }],
+        };
+      }
+      if (kind === "tool_started") {
+        const id = convoy.nextId;
+        return {
+          ...convoy,
+          nextId: id + 1,
+          activities: [
+            ...convoy.activities,
+            {
+              id,
+              role,
+              kind: "tool",
+              text: "",
+              callId: event.callId as string,
+              name: event.name as string,
+              summary: summarizeToolArgs((event.name as string) ?? "", (event.args as Record<string, unknown>) ?? {}),
+              status: "running",
+            },
+          ],
+        };
+      }
+      if (kind === "tool_finished") {
+        const callId = event.callId as string;
+        let found = false;
+        const activities = convoy.activities.map((activity) => {
+          if (activity.kind !== "tool" || activity.callId !== callId) return activity;
+          found = true;
+          return {
+            ...activity,
+            status: event.isError === true ? ("error" as const) : ("done" as const),
+            durationMs: event.durationMs as number,
+            preview: (event.preview as string) ?? "",
+          };
+        });
+        if (found) return { ...convoy, activities };
+        const id = convoy.nextId;
+        return {
+          ...convoy,
+          nextId: id + 1,
+          activities: [
+            ...convoy.activities,
+            {
+              id,
+              role,
+              kind: "tool",
+              text: "",
+              callId,
+              name: event.name as string,
+              status: event.isError === true ? "error" : "done",
+              durationMs: event.durationMs as number,
+              preview: (event.preview as string) ?? "",
+            },
+          ],
+        };
+      }
+      if (kind === "notice") {
+        const id = convoy.nextId;
+        return {
+          ...convoy,
+          nextId: id + 1,
+          activities: [
+            ...convoy.activities,
+            {
+              id,
+              role,
+              kind: "notice",
+              text: (event.text as string) ?? "",
+              level: (event.level as "info" | "warn" | "error") ?? "info",
+            },
+          ],
+        };
+      }
+      return convoy;
+    }
+    default:
+      return convoy;
+  }
+}
+
 export interface SessionEventDto {
   type: string;
   [key: string]: unknown;

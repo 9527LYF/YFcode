@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalKeyDecision,
+  createUiConvoy,
   createUiChat,
+  reduceConvoyEvent,
   reduceChatEvent,
   type ChatSnapshotDto,
 } from "../src/renderer/state.js";
@@ -86,5 +88,49 @@ describe("desktop renderer state", () => {
     expect(approvalKeyDecision("s", { ...base, command: "git push", danger: true }).decision).toBeUndefined();
     expect(approvalKeyDecision("s", { ...base, command: "a; b", cacheKey: undefined }).decision).toBe("allow_once");
     expect(approvalKeyDecision("d", { ...base, command: "pnpm test" }).decision).toBe("deny");
+  });
+
+  it("reduces Convoy activity and Plan/Result interactions", () => {
+    let convoy = createUiConvoy({ runId: "run_demo", goal: "修复 bug", status: "running" });
+    convoy = reduceConvoyEvent(convoy, { type: "activity", role: "driver", kind: "text", text: "我先看看仓库" });
+    convoy = reduceConvoyEvent(convoy, { type: "activity", role: "driver", kind: "text", text: "，然后规划。" });
+    expect(convoy.activities).toHaveLength(1);
+    expect(convoy.activities[0]!.text).toBe("我先看看仓库，然后规划。");
+    convoy = reduceConvoyEvent(convoy, {
+      type: "activity",
+      role: "worker",
+      kind: "tool_started",
+      callId: "c1",
+      name: "edit_file",
+      args: { path: "src/a.ts" },
+    });
+    convoy = reduceConvoyEvent(convoy, {
+      type: "activity",
+      role: "worker",
+      kind: "tool_finished",
+      callId: "c1",
+      name: "edit_file",
+      isError: false,
+      preview: "ok",
+      durationMs: 12,
+    });
+    expect(convoy.activities[1]).toMatchObject({ kind: "tool", status: "done", summary: "src/a.ts", durationMs: 12 });
+    convoy = reduceConvoyEvent(convoy, {
+      type: "interaction_requested",
+      interactionId: "int_1",
+      kind: "plan",
+      payload: { contract: { taskId: "T1" } },
+    });
+    expect(convoy.status).toBe("waiting");
+    expect(convoy.pending?.kind).toBe("plan");
+    convoy = reduceConvoyEvent(convoy, { type: "interaction_resolved", interactionId: "int_1" });
+    expect(convoy.pending).toBeNull();
+    expect(convoy.status).toBe("running");
+    convoy = reduceConvoyEvent(convoy, {
+      type: "finished",
+      result: { runId: "run_demo", status: "completed", phase: "completed", exitCode: 0 },
+    });
+    expect(convoy.status).toBe("finished");
+    expect(convoy.result?.status).toBe("completed");
   });
 });

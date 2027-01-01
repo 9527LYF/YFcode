@@ -134,6 +134,8 @@ export interface RunBatchOptions {
   /** Test hooks: deterministic clock and Convoy implementation. */
   now?: () => number;
   runConvoyImpl?: (options: RunConvoyOptions) => Promise<ConvoyResult>;
+  /** Invoked as soon as the batch row is created (so HTTP clients can return its id immediately). */
+  onBatchCreated?: (batch: BatchRow) => void;
 }
 
 export interface RunBatchResult {
@@ -280,6 +282,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
       ceiling,
       status: "running",
     });
+    options.onBatchCreated?.(batch);
     const notes: string[] = [];
     const flags: string[] = [];
     if (concurrencyDecision.downgradeReason) {

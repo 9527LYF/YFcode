@@ -112,6 +112,7 @@ pnpm desktop     # = pnpm --filter @yfcode/desktop dev：构建渲染层并启�
 
 - 主进程启动本地 `apps/server`（仅 `127.0.0.1` + 随机 token，HTTP/SSE），渲染进程通过 token 鉴权访问，不直接接触 Node/文件系统。
 - S3.3 Desktop MVP 已包含：项目打开、Solo Agent 对话（流式/工具卡片/审批/插话/中断）、会话列表与恢复、模型切换、右侧状态/快捷命令/最近工具、Runs & Evidence（证据/diff/IntentMap/Attestation）、Inbox & BatchReport 只读视图。
+- S3.4 桌面完整驾驶舱已包含：桌面内 **启动 Convoy**（PlanCard 批准/拒绝、ResultCard 合并/override/打回/放弃/保存、Worker 审批、ask_user、实时 Driver/Worker 活动、中断）；**Inbox 操作**（新增/移除 todo、配置预算/并发/权限天花板并启动批量车队、SSE 完成自动刷新）；顶栏 **项目设置**（模型配置 & `.yf/policy.yaml` 命令白名单管理）；Runs 详情/证据/Attestation 查看。
 - 需要本机 Node 24 + 仓库内 `tsx`（开发运行版，暂未做安装包/自动更新）。如果 Electron 首次下载因本机 CA/代理失败，可用 `NODE_OPTIONS=--use-system-ca` 重新运行 electron 的 `install.js`（详见 `docs/devlog.md` S3.3）。
 
 `pnpm test` 与 `pnpm typecheck` 也登记在本仓库 `.yf/project.yaml` 的 `commands` 中，作为 Convoy 验证阶段可引用的命令名（`test`、`typecheck`）。

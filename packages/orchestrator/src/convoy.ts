@@ -136,6 +136,8 @@ export interface UnattendedOptions {
 export interface RunConvoyOptions {
   repoRoot: string;
   goal: string;
+  /** Optional caller-supplied run id (used by external frontends to correlate streaming events). */
+  runId?: string;
   paths: YfPaths;
   config: YfConfig;
   projectConfig: ProjectConfig;
@@ -478,7 +480,7 @@ class ConvoySession {
     });
     this.#baseCommit = this.#workspace.getBaseCommit();
     const now = nowIso();
-    this.#runId = newId("run");
+    this.#runId = options.runId ?? newId("run");
     this.#runShort = shortId(this.#runId);
     this.#run = {
       id: this.#runId,

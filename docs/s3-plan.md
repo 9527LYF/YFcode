@@ -1,6 +1,6 @@
 # YFcode S3 开发规划：先把 CLI 做成好用的 Agent Shell
 
-> 状态：S3.1/S3.2/S3.3 已完成；Desktop-first（见 ADR-0007）
+> 状态：S3.1/S3.2/S3.3/S3.4 已完成；Desktop-first（见 ADR-0007）
 > 前置：S2 完成（`6011f57`）。S3.1 先做 Agent 级 CLI；网页驾驶舱后移 S4。与 v4-plan §19 冲突处以本文为准。
 
 ## 1. 原则：CLI 是第一个前端，不是业务层
@@ -41,7 +41,11 @@
 - 工作台界面：顶部项目/连接状态；左侧会话列表与 Runs/Inbox 导航；中间 Agent 对话流（流式、工具卡片、审批卡片、插话/中断、多行输入）；右侧检查面板（模型/分支/tokens/会话/快捷命令/最新工具）；Runs 详情（证据/命令/范围检查/IntentMap/Attestation）与 Todo/Inbox 只读视图。
 - 先交付开发运行版（`pnpm --filter @yfcode/desktop dev`），不做安装包/自动更新。
 
-### S3.4+（后续）
+### S3.4 · Desktop 完整驾驶舱（已完成）
+
+- 桌面内 Convoy 全交互（PlanCard/ResultCard/Worker 审批/ask_user/活动流/中断）；Inbox todo add/remove 与 batch start；项目设置与 `.yf/policy.yaml` 白名单管理；Runs/Evidence/IntentMap/Attestation 浏览。
+
+### S3.5+（后续）
 
 - Codex app-server（审批往返、中断、steer）、Claude Code 适配器；
 - 试驾 2-lane、任意决策点 fork、能力卡/Fit Check/本地失败剧本；

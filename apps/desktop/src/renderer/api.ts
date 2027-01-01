@@ -171,6 +171,27 @@ export interface BatchDto {
   report: BatchReportDto | null;
 }
 
+export interface ConvoyPendingDto {
+  interactionId: string;
+  kind: "plan" | "result" | "question" | "approval";
+  payload: Record<string, unknown>;
+}
+
+export interface ConvoyRunDto {
+  runId: string;
+  cwd: string;
+  goal: string;
+  status: "running" | "waiting" | "finished" | "failed";
+  pending?: ConvoyPendingDto;
+  result?: { runId: string; status: string; phase: string; exitCode: number };
+  error?: string;
+}
+
+export type WorkbenchEventMessage =
+  | { scope: "session"; sessionId: string; event: SessionEventDto }
+  | { scope: "convoy"; runId: string; event: SessionEventDto }
+  | { scope: "inbox"; event: SessionEventDto };
+
 export class ApiError extends Error {
   readonly status: number;
   readonly hint?: string;
@@ -283,8 +304,75 @@ export class WorkbenchApi {
     return data.batches;
   }
 
+  startConvoy(body: { cwd: string; goal: string; worker?: "native" | "codex"; model?: string }): Promise<ConvoyRunDto> {
+    return this.#request("/api/convoy/start", { method: "POST", body });
+  }
+
+  async activeConvoys(cwd: string): Promise<ConvoyRunDto[]> {
+    const data = await this.#request<{ runs: ConvoyRunDto[] }>(`/api/convoy/active?cwd=${encodeURIComponent(cwd)}`);
+    return data.runs;
+  }
+
+  getConvoy(runId: string): Promise<ConvoyRunDto> {
+    return this.#request(`/api/convoy/${encodeURIComponent(runId)}`);
+  }
+
+  convoyInteract(runId: string, interactionId: string, value: Record<string, unknown>): Promise<{ ok: boolean }> {
+    return this.#request(`/api/convoy/${encodeURIComponent(runId)}/interact`, {
+      method: "POST",
+      body: { interactionId, value },
+    });
+  }
+
+  convoyInterrupt(runId: string): Promise<{ ok: boolean }> {
+    return this.#request(`/api/convoy/${encodeURIComponent(runId)}/interrupt`, { method: "POST", body: {} });
+  }
+
+  addTodo(body: { goal: string; taskType?: string | null; pathsHint?: string; dependsOn?: string }): Promise<{ item: TodoItemDto }> {
+    return this.#request("/api/todo/add", { method: "POST", body });
+  }
+
+  removeTodo(id: string): Promise<{ ok: boolean }> {
+    return this.#request("/api/todo/remove", { method: "POST", body: { id } });
+  }
+
+  startInbox(body: {
+    cwd: string;
+    budgetMinutes?: number;
+    maxCostUsd?: number | null;
+    concurrency?: 1 | 2;
+    allowProtected?: string;
+    allowNetwork?: boolean;
+    allowCommands?: string;
+    worker?: "native" | "codex" | "default";
+    model?: string;
+  }): Promise<{ batchId: string }> {
+    return this.#request("/api/inbox/start", { method: "POST", body });
+  }
+
+  async policy(cwd: string): Promise<string[]> {
+    const data = await this.#request<{ commands: string[] }>(`/api/policy?cwd=${encodeURIComponent(cwd)}`);
+    return data.commands;
+  }
+
+  async policyAllow(cwd: string, command: string): Promise<string[]> {
+    const data = await this.#request<{ commands: string[] }>("/api/policy/allow", {
+      method: "POST",
+      body: { cwd, command },
+    });
+    return data.commands;
+  }
+
+  async policyRevoke(cwd: string, command: string): Promise<string[]> {
+    const data = await this.#request<{ commands: string[] }>("/api/policy/revoke", {
+      method: "POST",
+      body: { cwd, command },
+    });
+    return data.commands;
+  }
+
   connectEvents(
-    onMessage: (message: { scope: string; sessionId: string; event: SessionEventDto }) => void,
+    onMessage: (message: WorkbenchEventMessage) => void,
     onStatus?: (connected: boolean) => void,
   ): () => void {
     const source = new EventSource(`${this.baseUrl}/api/events?token=${encodeURIComponent(this.token)}`);
@@ -292,8 +380,10 @@ export class WorkbenchApi {
     source.onerror = () => onStatus?.(false);
     source.onmessage = (event) => {
       try {
-        const parsed = JSON.parse(event.data) as { scope: string; sessionId: string; event: SessionEventDto };
+        const parsed = JSON.parse(event.data) as WorkbenchEventMessage;
         if (parsed.scope === "session" && parsed.sessionId && parsed.event) onMessage(parsed);
+        else if (parsed.scope === "convoy" && parsed.runId && parsed.event) onMessage(parsed);
+        else if (parsed.scope === "inbox" && parsed.event) onMessage(parsed);
       } catch {
         // ignore malformed SSE payloads
       }

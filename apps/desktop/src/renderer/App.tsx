@@ -4,6 +4,7 @@ import {
   WorkbenchApi,
   type AttemptDetailDto,
   type BatchDto,
+  type ConvoyRunDto,
   type EvidenceDto,
   type ProjectInfo,
   type RunDetailDto,
@@ -13,17 +14,21 @@ import {
 } from "./api.js";
 import {
   approvalKeyDecision,
+  createUiConvoy,
   createUiChat,
+  reduceConvoyEvent,
   reduceChatEvent,
   type ChatSnapshotDto,
   type ChatStateDto,
+  type ConvoyActivity,
   type PendingApprovalDto,
   type SessionEventDto,
+  type UiConvoy,
   type UiChat,
   type UiEntry,
 } from "./state.js";
 
-type View = "chat" | "runs" | "inbox";
+type View = "chat" | "convoy" | "runs" | "inbox";
 
 const ICON_PATHS: Record<string, string> = {
   plus: "M12 5v14M5 12h14",
@@ -366,6 +371,7 @@ function RunsView({
   onRefresh,
   onSelect,
   onAttestation,
+  onCreateConvoy,
 }: {
   api: WorkbenchApi;
   cwd: string;
@@ -376,6 +382,7 @@ function RunsView({
   onRefresh: () => void;
   onSelect: (id: string) => void;
   onAttestation: (attemptId: string) => void;
+  onCreateConvoy: () => void;
 }) {
   return (
     <div className="view-page">
@@ -384,9 +391,14 @@ function RunsView({
           <div className="view-title">Runs & Evidence</div>
           <div className="view-subtitle">本仓库的 Convoy 运行、验证证据、IntentMap 与 Delivery Attestation</div>
         </div>
-        <button className="btn ghost" onClick={onRefresh}>
-          <Icon name="refresh" size={14} /> 刷新
-        </button>
+        <div className="header-actions">
+          <button className="btn primary small" onClick={onCreateConvoy}>
+            <Icon name="plus" size={14} /> 启动 Convoy
+          </button>
+          <button className="btn ghost small" onClick={onRefresh}>
+            <Icon name="refresh" size={14} /> 刷新
+          </button>
+        </div>
       </div>
       <div className="split-view">
         <div className="split-list">
@@ -483,14 +495,73 @@ function InboxView({
   selectedBatchId,
   onSelect,
   onRefresh,
+  onAddTodo,
+  onRemoveTodo,
+  onStartBatch,
 }: {
   batches: BatchDto[];
   todo: TodoItemDto[];
   selectedBatchId: string | null;
   onSelect: (id: string) => void;
   onRefresh: () => void;
+  onAddTodo: (input: { goal: string; taskType?: string | null; pathsHint?: string; dependsOn?: string }) => Promise<void>;
+  onRemoveTodo: (id: string) => Promise<void>;
+  onStartBatch: (input: {
+    budgetMinutes: number;
+    concurrency: 1 | 2;
+    allowProtected?: string;
+    allowNetwork: boolean;
+    allowCommands?: string;
+    worker?: "native" | "codex" | "default";
+  }) => Promise<void>;
 }) {
   const selected = batches.find((batch) => batch.id === selectedBatchId) ?? batches[0] ?? null;
+  const [todoGoal, setTodoGoal] = useState("");
+  const [todoType, setTodoType] = useState("");
+  const [todoPaths, setTodoPaths] = useState("");
+  const [todoDeps, setTodoDeps] = useState("");
+  const [todoBusy, setTodoBusy] = useState(false);
+  const [batchBudget, setBatchBudget] = useState("30");
+  const [batchConcurrency, setBatchConcurrency] = useState<"1" | "2">("1");
+  const [batchProtected, setBatchProtected] = useState("");
+  const [batchNetwork, setBatchNetwork] = useState(false);
+  const [batchCommands, setBatchCommands] = useState("");
+  const [batchWorker, setBatchWorker] = useState<"default" | "native" | "codex">("default");
+  const [batchBusy, setBatchBusy] = useState(false);
+  const addTodo = async () => {
+    const goal = todoGoal.trim();
+    if (!goal || todoBusy) return;
+    setTodoBusy(true);
+    try {
+      await onAddTodo({
+        goal,
+        taskType: todoType || null,
+        pathsHint: todoPaths,
+        dependsOn: todoDeps,
+      });
+      setTodoGoal("");
+      setTodoPaths("");
+      setTodoDeps("");
+    } finally {
+      setTodoBusy(false);
+    }
+  };
+  const startBatch = async () => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    try {
+      await onStartBatch({
+        budgetMinutes: Number(batchBudget) || 30,
+        concurrency: batchConcurrency === "2" ? 2 : 1,
+        ...(batchProtected.trim() ? { allowProtected: batchProtected.trim() } : {}),
+        allowNetwork: batchNetwork,
+        ...(batchCommands.trim() ? { allowCommands: batchCommands.trim() } : {}),
+        worker: batchWorker,
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
   return (
     <div className="view-page">
       <div className="view-header">
@@ -508,6 +579,44 @@ function InboxView({
             <Icon name="inbox" size={15} /> 任务收件箱
             <span className="count-badge">{todo.length}</span>
           </div>
+          <div className="inbox-form">
+            <input
+              className="text-input compact"
+              placeholder='新任务目标，例如：修复登录测试'
+              value={todoGoal}
+              onChange={(event) => setTodoGoal(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void addTodo();
+              }}
+            />
+            <div className="inbox-form-row">
+              <select className="select compact" value={todoType} onChange={(event) => setTodoType(event.target.value)}>
+                <option value="">类型（可选）</option>
+                {["bugfix", "feature", "refactor", "tests", "docs", "chore"].map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="text-input compact"
+                placeholder="pathsHint（逗号分隔）"
+                value={todoPaths}
+                onChange={(event) => setTodoPaths(event.target.value)}
+              />
+            </div>
+            <div className="inbox-form-row">
+              <input
+                className="text-input compact"
+                placeholder="依赖条目 id（逗号分隔，可选）"
+                value={todoDeps}
+                onChange={(event) => setTodoDeps(event.target.value)}
+              />
+              <button className="btn primary small" disabled={!todoGoal.trim() || todoBusy} onClick={() => void addTodo()}>
+                <Icon name="plus" size={13} /> 添加任务
+              </button>
+            </div>
+          </div>
           {todo.length === 0 ? (
             <div className="empty-inline">{"收件箱为空。用 yf todo add \"<目标>\" 添加任务。"}</div>
           ) : (
@@ -518,6 +627,15 @@ function InboxView({
                     <span className={`pill ${statusClass(item.state)}`}>{item.state}</span>
                     <span className="pill subtle">{item.taskType ?? "-"}</span>
                     <span className="muted mono">{item.id.slice(0, 16)}</span>
+                    {item.state === "queued" ? (
+                      <button
+                        className="btn ghost small row-action"
+                        title="移除 queued 条目"
+                        onClick={() => void onRemoveTodo(item.id)}
+                      >
+                        <Icon name="x" size={12} />
+                      </button>
+                    ) : null}
                   </div>
                   <div className="todo-goal">{item.goal}</div>
                   {item.reason ? <div className="todo-reason">{item.reason}</div> : null}
@@ -534,6 +652,64 @@ function InboxView({
           <div className="panel-card-title">
             <Icon name="runs" size={15} /> 批量批次
             <span className="count-badge">{batches.length}</span>
+          </div>
+          <div className="inbox-form batch-form">
+            <div className="inbox-form-row">
+              <label className="inline-field">
+                预算(min)
+                <input
+                  className="text-input compact narrow"
+                  value={batchBudget}
+                  onChange={(event) => setBatchBudget(event.target.value)}
+                />
+              </label>
+              <label className="inline-field">
+                并发
+                <select
+                  className="select compact"
+                  value={batchConcurrency}
+                  onChange={(event) => setBatchConcurrency(event.target.value === "2" ? "2" : "1")}
+                >
+                  <option value="1">1</option>
+                  <option value="2">2（pathsHint 不重叠时）</option>
+                </select>
+              </label>
+              <label className="inline-field">
+                Worker
+                <select
+                  className="select compact"
+                  value={batchWorker}
+                  onChange={(event) => setBatchWorker(event.target.value as "default" | "native" | "codex")}
+                >
+                  <option value="default">默认</option>
+                  <option value="native">native</option>
+                  <option value="codex">codex</option>
+                </select>
+              </label>
+            </div>
+            <div className="inbox-form-row">
+              <input
+                className="text-input compact"
+                placeholder="--allow-protected（逗号分隔 glob）"
+                value={batchProtected}
+                onChange={(event) => setBatchProtected(event.target.value)}
+              />
+              <input
+                className="text-input compact"
+                placeholder="--allow-commands（逗号分隔命令类）"
+                value={batchCommands}
+                onChange={(event) => setBatchCommands(event.target.value)}
+              />
+            </div>
+            <div className="inbox-form-row">
+              <label className="checkbox-label">
+                <input type="checkbox" checked={batchNetwork} onChange={(event) => setBatchNetwork(event.target.checked)} />
+                允许任务声明网络（--allow-network）
+              </label>
+              <button className="btn primary small" disabled={batchBusy || !todo.some((item) => item.state === "queued")} onClick={() => void startBatch()}>
+                {batchBusy ? <span className="spinner small" /> : <Icon name="bolt" size={13} />} 启动批量车队
+              </button>
+            </div>
           </div>
           <div className="batch-layout">
             <div className="batch-list">
@@ -641,6 +817,412 @@ function InboxView({
   );
 }
 
+interface ConvoyPlanPayloadUi {
+  goal?: string;
+  draft?: {
+    summary?: string;
+    tasks?: Array<{
+      taskId?: string;
+      title?: string;
+      goal?: string;
+      taskType?: string;
+      brief?: string;
+      allowedPaths?: string[];
+      mustNotEdit?: string[];
+      verificationCommands?: string[];
+    }>;
+  };
+  contract?: {
+    id?: string;
+    taskId?: string;
+    title?: string;
+    scope?: { allowedPaths?: string[]; mustNotEdit?: string[] };
+    verification?: {
+      commands?: string[];
+      level?: string;
+      repro?: { argv?: string[]; baseline?: { exitCode?: number | null; attempts?: number } };
+      reproDegraded?: { reason?: string };
+      gates?: { id?: string; independenceTier?: string; specs?: Array<{ id: string; visibility: string }> };
+      gateDegraded?: { reason?: string };
+    };
+    permissions?: { allowProtectedPaths?: string[]; network?: string; allowedCommands?: string[] };
+    worker?: { kind?: string };
+  };
+  cardText?: string;
+}
+
+interface ConvoyResultPayloadUi {
+  attemptId?: string;
+  taskId?: string;
+  verdict?: string;
+  evidence?: EvidenceDto;
+  contract?: { taskId?: string; title?: string };
+}
+
+function ConvoyActivityView({ activity }: { activity: ConvoyActivity }) {
+  if (activity.kind === "text") {
+    return (
+      <div className={`msg ${activity.role === "driver" ? "convoy-driver" : "assistant"}`}>
+        <div className="avatar convoy-role">{activity.role === "driver" ? "D" : "W"}</div>
+        <div className="assistant-body">
+          <div className="assistant-name">{activity.role === "driver" ? "Driver" : "Worker"}</div>
+          <div className="assistant-text">{activity.text}</div>
+        </div>
+      </div>
+    );
+  }
+  if (activity.kind === "tool") {
+    return (
+      <div className={`tool-card ${activity.status === "running" ? "running" : ""} ${activity.status === "error" ? "tool-error" : ""}`}>
+        <div className="tool-head">
+          {activity.status === "running" ? (
+            <span className="spinner small" />
+          ) : (
+            <span className={`tool-status ${activity.status === "error" ? "bad" : "ok"}`}>
+              <Icon name={activity.status === "error" ? "x" : "check"} size={12} />
+            </span>
+          )}
+          <span className="pill subtle">{activity.role}</span>
+          <span className="tool-name">{activity.name}</span>
+          {activity.summary ? <code className="tool-arg">{activity.summary}</code> : null}
+          {activity.durationMs !== undefined ? <span className="tool-duration">{activity.durationMs}ms</span> : null}
+        </div>
+        {activity.status === "error" && activity.preview ? <pre className="tool-preview">{activity.preview.slice(0, 500)}</pre> : null}
+      </div>
+    );
+  }
+  return (
+    <div className={`notice notice-${activity.level ?? "info"}`}>
+      <pre>{activity.text}</pre>
+    </div>
+  );
+}
+
+function ConvoyView({
+  convoy,
+  onStart,
+  onInteract,
+  onInterrupt,
+  onOpenRun,
+}: {
+  convoy: UiConvoy | null;
+  onStart: () => void;
+  onInteract: (value: Record<string, unknown>) => Promise<void>;
+  onInterrupt: () => void;
+  onOpenRun: (runId: string) => void;
+}) {
+  const [planReason, setPlanReason] = useState("");
+  const [reworkReason, setReworkReason] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const pendingId = convoy?.pending?.interactionId;
+  useEffect(() => {
+    setPlanReason("");
+    setReworkReason("");
+    setAnswer("");
+  }, [pendingId]);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [convoy?.activities.length, pendingId]);
+
+  const submit = async (value: Record<string, unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onInteract(value);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pending = convoy?.pending;
+  const planPayload = (pending?.kind === "plan" ? pending.payload : {}) as ConvoyPlanPayloadUi;
+  const resultPayload = (pending?.kind === "result" ? pending.payload : {}) as ConvoyResultPayloadUi;
+  const questionPayload = (pending?.kind === "question" ? pending.payload : {}) as { question?: string; options?: string[] };
+  const approvalPayload =
+    pending?.kind === "approval"
+      ? ({
+          requestId: pending.interactionId,
+          request: pending.payload as unknown as PendingApprovalDto["request"],
+        } satisfies PendingApprovalDto)
+      : null;
+  const contract = planPayload.contract;
+  const task = planPayload.draft?.tasks?.[0];
+  const verificationLevel = contract?.verification?.level ?? "L0";
+  const pseudoAttempt: AttemptDetailDto | null = resultPayload.evidence
+    ? {
+        id: resultPayload.attemptId ?? "attempt",
+        taskId: resultPayload.taskId ?? resultPayload.contract?.taskId ?? "T1",
+        workerKind: "native",
+        status: resultPayload.verdict ?? "unknown",
+        branch: null,
+        worktreePath: null,
+        evidence: resultPayload.evidence,
+        diff: null,
+        attestation: null,
+        attestationMarkdown: null,
+      }
+    : null;
+
+  return (
+    <div className="view-page convoy-page">
+      <div className="view-header">
+        <div>
+          <div className="view-title">Convoy 车队</div>
+          <div className="view-subtitle">Driver 只读规划 → 用户确认 PlanCard → Worker 隔离执行 → 验证证据 → ResultCard 决策</div>
+        </div>
+        <button className="btn primary" onClick={onStart}>
+          <Icon name="plus" size={15} /> 启动 Convoy
+        </button>
+      </div>
+
+      {!convoy ? (
+        <div className="convoy-empty">
+          <div className="empty-chat-icon">
+            <Icon name="bolt" size={26} />
+          </div>
+          <h2>启动一次有证据的交付</h2>
+          <p>输入目标后，Driver 会规划并提交任务合同；你确认后 Worker 在隔离 worktree 执行并返回验证证据，最后你决定合并、打回或放弃。</p>
+          <button className="btn primary large" onClick={onStart}>
+            <Icon name="bolt" size={16} /> 启动 Convoy
+          </button>
+        </div>
+      ) : (
+        <div className="convoy-layout">
+          <div className="convoy-main">
+            <div className="convoy-run-header">
+              <div>
+                <div className="detail-title">{convoy.goal}</div>
+                <div className="detail-meta">
+                  <span className={`pill ${convoy.status === "finished" ? "ok" : convoy.status === "failed" ? "bad" : convoy.status === "waiting" ? "warn" : "violet"}`}>
+                    {convoy.status === "waiting" ? "等待你的决策" : convoy.status === "running" ? "运行中" : convoy.status === "finished" ? "已结束" : "失败"}
+                  </span>
+                  <span className="mono">{convoy.runId}</span>
+                </div>
+              </div>
+              {convoy.status === "running" || convoy.status === "waiting" ? (
+                <button className="btn danger small" onClick={onInterrupt}>
+                  <Icon name="stop" size={12} /> 中断
+                </button>
+              ) : null}
+            </div>
+            <div className="convoy-feed">
+              {convoy.activities.length === 0 ? (
+                <div className="empty-inline">{convoy.status === "waiting" ? "等待你的下一步决定…" : "Driver 正在调研仓库并规划任务…"}</div>
+              ) : (
+                convoy.activities.map((activity) => <ConvoyActivityView key={activity.id} activity={activity} />)
+              )}
+              <div ref={endRef} />
+            </div>
+          </div>
+
+          <div className="convoy-side">
+            {pending?.kind === "plan" ? (
+              <div className="convoy-card">
+                <div className="convoy-card-head">
+                  <span className="pill violet">PlanCard</span>
+                  <span className="mono">{contract?.id ?? ""}</span>
+                </div>
+                <div className="convoy-card-title">{task?.title ?? contract?.title ?? "任务计划"}</div>
+                <div className="convoy-kv">
+                  <div>
+                    <span className="label">Worker</span>
+                    <strong>{contract?.worker?.kind ?? "-"}</strong>
+                  </div>
+                  <div>
+                    <span className="label">验证档位</span>
+                    <strong>{verificationLevel}</strong>
+                  </div>
+                </div>
+                <div className="convoy-field">
+                  <span className="label">允许路径</span>
+                  <div className="chip-row">
+                    {(contract?.scope?.allowedPaths ?? task?.allowedPaths ?? []).map((item) => (
+                      <span key={item} className="pill subtle">
+                        {item}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="convoy-field">
+                  <span className="label">禁止修改</span>
+                  <div className="chip-row">
+                    {(contract?.scope?.mustNotEdit ?? task?.mustNotEdit ?? []).map((item) => (
+                      <span key={item} className="pill warn">
+                        {item}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {contract?.permissions ? (
+                  <div className="convoy-field">
+                    <span className="label">权限信封</span>
+                    <div className="convoy-field-value">
+                      受保护路径：{contract.permissions.allowProtectedPaths?.join(", ") || "无"} · 网络：{contract.permissions.network ?? "off"} · 免审批命令：
+                      {contract.permissions.allowedCommands?.join(", ") || "无"}
+                    </div>
+                  </div>
+                ) : null}
+                {contract?.verification?.repro ? (
+                  <div className="convoy-field">
+                    <span className="label">L1 repro</span>
+                    <div className="convoy-field-value mono">{contract.verification.repro.argv?.join(" ")}</div>
+                  </div>
+                ) : null}
+                {contract?.verification?.gates ? (
+                  <div className="convoy-field">
+                    <span className="label">L2 门禁</span>
+                    <div className="convoy-field-value">
+                      {contract.verification.gates.id} · {contract.verification.gates.specs?.length ?? 0} 条 · 独立性 {contract.verification.gates.independenceTier}
+                    </div>
+                  </div>
+                ) : null}
+                <div className="convoy-field">
+                  <span className="label">验证命令</span>
+                  <div className="convoy-field-value">{contract?.verification?.commands?.join(", ") || "（无）"}</div>
+                </div>
+                <div className="convoy-brief">{task?.brief ?? contract?.scope?.allowedPaths?.join(", ")}</div>
+                <textarea
+                  className="mini-textarea"
+                  placeholder="拒绝原因（可选，拒绝时发送给 Driver）"
+                  value={planReason}
+                  onChange={(event) => setPlanReason(event.target.value)}
+                />
+                <div className="convoy-actions">
+                  <button
+                    className="btn primary"
+                    disabled={busy}
+                    onClick={() => void submit({ approved: true })}
+                  >
+                    <Icon name="check" size={14} /> 批准并派发
+                  </button>
+                  <button
+                    className="btn danger"
+                    disabled={busy}
+                    onClick={() => void submit({ approved: false, reason: planReason.trim() || "用户拒绝计划" })}
+                  >
+                    <Icon name="x" size={14} /> 拒绝
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {pending?.kind === "result" && pseudoAttempt ? (
+              <div className="convoy-card">
+                <div className="convoy-card-head">
+                  <span className={`pill ${statusClass(resultPayload.verdict ?? "")}`}>ResultCard · {resultPayload.verdict}</span>
+                  <span className="mono">{resultPayload.attemptId}</span>
+                </div>
+                <div className="result-evidence-wrap">
+                  <EvidenceView attempt={pseudoAttempt} />
+                </div>
+                {resultPayload.verdict === "verified" || resultPayload.verdict === "needs_review" ? (
+                  <div className="convoy-actions">
+                    {resultPayload.verdict === "verified" ? (
+                      <button className="btn primary" disabled={busy} onClick={() => void submit({ action: "merge" })}>
+                        <Icon name="check" size={14} /> 合并到集成分支
+                      </button>
+                    ) : (
+                      <button
+                        className="btn primary"
+                        disabled={busy}
+                        onClick={() => {
+                          if (window.confirm("该结果未通过自动验证（needs_review）。仍要人工确认合并吗？")) {
+                            void submit({ action: "merge_override", reason: "工作台人工确认合并 needs_review 结果" });
+                          }
+                        }}
+                      >
+                        人工确认合并
+                      </button>
+                    )}
+                    <button className="btn" disabled={busy} onClick={() => void submit({ action: "save" })}>
+                      保存退出
+                    </button>
+                  </div>
+                ) : null}
+                <textarea
+                  className="mini-textarea"
+                  placeholder="打回原因（给 Driver / Worker 的反馈）"
+                  value={reworkReason}
+                  onChange={(event) => setReworkReason(event.target.value)}
+                />
+                <div className="convoy-actions">
+                  <button
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => void submit({ action: "rework", reason: reworkReason.trim() || "请根据证据重做" })}
+                  >
+                    打回并重做
+                  </button>
+                  <button className="btn danger" disabled={busy} onClick={() => void submit({ action: "abandon" })}>
+                    放弃
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {pending?.kind === "question" ? (
+              <div className="convoy-card">
+                <div className="convoy-card-head">
+                  <span className="pill warn">需要你的回答</span>
+                </div>
+                <div className="convoy-card-title">{questionPayload.question}</div>
+                {questionPayload.options?.length ? (
+                  <div className="chip-row">
+                    {questionPayload.options.map((option) => (
+                      <button key={option} className="pill subtle clickable" onClick={() => setAnswer(option)}>
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <textarea className="mini-textarea" placeholder="输入回答…" value={answer} onChange={(event) => setAnswer(event.target.value)} />
+                <div className="convoy-actions">
+                  <button className="btn primary" disabled={busy || !answer.trim()} onClick={() => void submit({ answer: answer.trim() })}>
+                    提交回答
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {pending?.kind === "approval" && approvalPayload ? (
+              <ApprovalCard
+                approval={approvalPayload}
+                onDecision={(decision) => void submit({ decision })}
+              />
+            ) : null}
+
+            {!pending && convoy.status === "finished" ? (
+              <div className="convoy-card">
+                <div className="convoy-card-head">
+                  <span className="pill ok">Run 已结束</span>
+                </div>
+                <div className="convoy-card-title">
+                  status={convoy.result?.status ?? "-"} · phase={convoy.result?.phase ?? "-"} · exit={convoy.result?.exitCode ?? "-"}
+                </div>
+                <div className="convoy-actions">
+                  <button className="btn primary" onClick={() => onOpenRun(convoy.runId)}>
+                    查看 Run 详情与证据
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {!pending && convoy.status === "failed" ? (
+              <div className="convoy-card">
+                <div className="convoy-card-head">
+                  <span className="pill bad">Run 启动/运行失败</span>
+                </div>
+                <div className="banner error">{convoy.error}</div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const api = useMemo(
@@ -671,6 +1253,17 @@ export function App() {
   const [inbox, setInbox] = useState<BatchDto[]>([]);
   const [todo, setTodo] = useState<TodoItemDto[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [convoy, setConvoy] = useState<UiConvoy | null>(null);
+  const convoyRef = useRef<UiConvoy | null>(null);
+  convoyRef.current = convoy;
+  const [convoyModalOpen, setConvoyModalOpen] = useState(false);
+  const [convoyGoal, setConvoyGoal] = useState("");
+  const [convoyWorker, setConvoyWorker] = useState<"default" | "native" | "codex">("default");
+  const [convoyModel, setConvoyModel] = useState("");
+  const [convoySubmitting, setConvoySubmitting] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [policyCommands, setPolicyCommands] = useState<string[]>([]);
+  const [policyInput, setPolicyInput] = useState("");
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -749,6 +1342,13 @@ export function App() {
           applySnapshot(snapshot);
           await refreshSessions(info.cwd);
         }
+        try {
+          const activeRuns = await api.activeConvoys(info.cwd);
+          const activeRun = activeRuns.find((run) => run.status === "running" || run.status === "waiting");
+          if (activeRun) setConvoy(createUiConvoy(activeRun));
+        } catch {
+          // active convoy restore is best effort
+        }
         setView("chat");
       } catch (err) {
         setError(errorText(err));
@@ -772,12 +1372,12 @@ export function App() {
       try {
         const list = await api.runs(cwd);
         setRuns(list);
-        if (selectFirst && list[0] && !selectedRunId) setSelectedRunId(list[0].id);
+        if (selectFirst && list[0]) setSelectedRunId((previous) => previous ?? list[0]!.id);
       } catch (err) {
         showToast(errorText(err), "error");
       }
     },
-    [api, selectedRunId, showToast],
+    [api, showToast],
   );
 
   const loadRunDetail = useCallback(
@@ -803,11 +1403,11 @@ export function App() {
       const [batches, items] = await Promise.all([api.inbox(cwd), api.todo()]);
       setInbox(batches);
       setTodo(items);
-      if (batches[0] && !selectedBatchId) setSelectedBatchId(batches[0].id);
+      if (batches[0]) setSelectedBatchId((previous) => previous ?? batches[0]!.id);
     } catch (err) {
       showToast(errorText(err), "error");
     }
-  }, [api, selectedBatchId, showToast]);
+  }, [api, showToast]);
 
   useEffect(() => {
     if (view === "runs") {
@@ -820,32 +1420,49 @@ export function App() {
   // SSE stream: route events to the active session.
   useEffect(() => {
     return api.connectEvents((message) => {
-      if (message.sessionId !== activeIdRef.current) return;
-      const event = message.event;
-      if (event.type === "transcript_reset") {
-        const id = activeIdRef.current;
-        if (id) {
-          void api
-            .getChat(id)
-            .then((snapshot) => applySnapshot(snapshot))
-            .catch(() => undefined);
+      if (message.scope === "session") {
+        if (message.sessionId !== activeIdRef.current) return;
+        const event = message.event;
+        if (event.type === "transcript_reset") {
+          const id = activeIdRef.current;
+          if (id) {
+            void api
+              .getChat(id)
+              .then((snapshot) => applySnapshot(snapshot))
+              .catch(() => undefined);
+          }
+          return;
         }
-        return;
-      }
-      if (event.type === "state") {
-        const next = event.state as ChatStateDto;
-        if (next.sessionId !== activeIdRef.current) {
-          activeIdRef.current = next.sessionId;
-          setActiveId(next.sessionId);
+        if (event.type === "state") {
+          const next = event.state as ChatStateDto;
+          if (next.sessionId !== activeIdRef.current) {
+            activeIdRef.current = next.sessionId;
+            setActiveId(next.sessionId);
+          }
         }
-      }
-      setChat((previous) => (previous ? reduceChatEvent(previous, event) : previous));
-      if (event.type === "turn_finished") {
-        void refreshSessions();
-        if (view === "runs") void refreshRuns();
+        setChat((previous) => (previous ? reduceChatEvent(previous, event) : previous));
+        if (event.type === "turn_finished") {
+          void refreshSessions();
+          if (view === "runs") void refreshRuns();
+        }
+      } else if (message.scope === "convoy") {
+        setConvoy((previous) =>
+          previous && previous.runId === message.runId ? reduceConvoyEvent(previous, message.event) : previous,
+        );
+        if (message.event.type === "finished" || message.event.type === "failed") {
+          void refreshRuns();
+          void refreshSessions();
+        }
+      } else if (message.scope === "inbox") {
+        if (message.event.type === "batch_finished") {
+          showToast("批量批次已完成，报告已刷新");
+          void refreshInbox();
+        } else if (message.event.type === "batch_failed") {
+          showToast((message.event.error as string) ?? "批量批次失败", "error");
+        }
       }
     }, setConnected);
-  }, [api, applySnapshot, refreshRuns, refreshSessions, view]);
+  }, [api, applySnapshot, refreshInbox, refreshRuns, refreshSessions, showToast, view]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -1018,6 +1635,158 @@ export function App() {
     }
   }, [api, showToast]);
 
+  const startConvoy = useCallback(async () => {
+    const cwd = projectRef.current?.cwd;
+    const goal = convoyGoal.trim();
+    if (!cwd || !goal || convoySubmitting) return;
+    setConvoySubmitting(true);
+    try {
+      const run = await api.startConvoy({
+        cwd,
+        goal,
+        ...(convoyWorker !== "default" ? { worker: convoyWorker } : {}),
+        ...(convoyModel.trim() ? { model: convoyModel.trim() } : {}),
+      });
+      setConvoy(createUiConvoy(run));
+      setConvoyModalOpen(false);
+      setConvoyGoal("");
+      setView("convoy");
+      setToast({ kind: "info", text: `Convoy 已启动：${run.runId}` });
+      // Catch up any interaction/state emitted by the local service between start and SSE subscription state.
+      try {
+        const latest = await api.getConvoy(run.runId);
+        setConvoy((previous) =>
+          previous && previous.runId === latest.runId
+            ? reduceConvoyEvent(previous, { type: "state", state: latest as unknown as Record<string, unknown> })
+            : createUiConvoy(latest),
+        );
+      } catch {
+        // best effort catch-up
+      }
+    } catch (err) {
+      showToast(errorText(err), "error");
+    } finally {
+      setConvoySubmitting(false);
+    }
+  }, [api, convoyGoal, convoyModel, convoySubmitting, convoyWorker, showToast]);
+
+  const interactConvoy = useCallback(
+    async (value: Record<string, unknown>) => {
+      const current = convoyRef.current;
+      if (!current?.pending) return;
+      try {
+        await api.convoyInteract(current.runId, current.pending.interactionId, value);
+      } catch (err) {
+        showToast(errorText(err), "error");
+      }
+    },
+    [api, showToast],
+  );
+
+  const interruptConvoy = useCallback(async () => {
+    const current = convoyRef.current;
+    if (!current) return;
+    try {
+      await api.convoyInterrupt(current.runId);
+    } catch (err) {
+      showToast(errorText(err), "error");
+    }
+  }, [api, showToast]);
+
+  const openRunDetail = useCallback(
+    async (runId: string) => {
+      setView("runs");
+      await refreshRuns();
+      await loadRunDetail(runId);
+    },
+    [loadRunDetail, refreshRuns],
+  );
+
+  const addTodo = useCallback(
+    async (input: { goal: string; taskType?: string | null; pathsHint?: string; dependsOn?: string }) => {
+      try {
+        await api.addTodo(input);
+        showToast("已加入收件箱");
+        await refreshInbox();
+      } catch (err) {
+        showToast(errorText(err), "error");
+      }
+    },
+    [api, refreshInbox, showToast],
+  );
+
+  const removeTodo = useCallback(
+    async (id: string) => {
+      try {
+        await api.removeTodo(id);
+        showToast("已移除收件箱条目");
+        await refreshInbox();
+      } catch (err) {
+        showToast(errorText(err), "error");
+      }
+    },
+    [api, refreshInbox, showToast],
+  );
+
+  const startBatch = useCallback(
+    async (input: {
+      budgetMinutes: number;
+      concurrency: 1 | 2;
+      allowProtected?: string;
+      allowNetwork: boolean;
+      allowCommands?: string;
+      worker?: "native" | "codex" | "default";
+    }) => {
+      const cwd = projectRef.current?.cwd;
+      if (!cwd) return;
+      try {
+        const result = await api.startInbox({ cwd, ...input });
+        showToast(`批次已启动：${result.batchId}（完成后自动刷新）`);
+        await refreshInbox();
+      } catch (err) {
+        showToast(errorText(err), "error");
+      }
+    },
+    [api, refreshInbox, showToast],
+  );
+
+  const loadPolicy = useCallback(async () => {
+    const cwd = projectRef.current?.cwd;
+    if (!cwd) return;
+    try {
+      setPolicyCommands(await api.policy(cwd));
+    } catch (err) {
+      showToast(errorText(err), "error");
+    }
+  }, [api, showToast]);
+
+  const allowPolicy = useCallback(async () => {
+    const cwd = projectRef.current?.cwd;
+    const command = policyInput.trim();
+    if (!cwd || !command) return;
+    try {
+      setPolicyCommands(await api.policyAllow(cwd, command));
+      setPolicyInput("");
+      showToast("已写入 .yf/policy.yaml");
+    } catch (err) {
+      showToast(errorText(err), "error");
+    }
+  }, [api, policyInput, showToast]);
+
+  const revokePolicy = useCallback(
+    async (command: string) => {
+      const cwd = projectRef.current?.cwd;
+      if (!cwd) return;
+      try {
+        setPolicyCommands(await api.policyRevoke(cwd, command));
+        showToast("已从白名单移除");
+      } catch (err) {
+        showToast(errorText(err), "error");
+      }
+    },
+    [api, showToast],
+  );
+
   const modelOptions = useMemo(() => {
     const values = new Set<string>();
     if (chat?.state.model) values.add(chat.state.model);
@@ -1105,6 +1874,18 @@ export function App() {
             <Icon name="refresh" size={13} /> 刷新
           </button>
         ) : null}
+        {project ? (
+          <button
+            className="btn ghost small"
+            title="项目设置与命令审批白名单"
+            onClick={() => {
+              setSettingsOpen(true);
+              void loadPolicy();
+            }}
+          >
+            <Icon name="settings" size={14} />
+          </button>
+        ) : null}
         <div className={`connection ${connected ? "online" : "offline"}`} title={connected ? "本地服务已连接" : "本地服务未连接"}>
           <span className="dot" />
           {connected ? "本地服务" : "连接中"}
@@ -1125,6 +1906,10 @@ export function App() {
           <nav className="sidebar-nav">
             <button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => setView("chat")}>
               <Icon name="chat" size={15} /> 对话
+            </button>
+            <button className={`nav-item ${view === "convoy" ? "active" : ""}`} onClick={() => setView("convoy")}>
+              <Icon name="bolt" size={15} /> Convoy 车队
+              {convoy && (convoy.status === "running" || convoy.status === "waiting") ? <span className="nav-live-dot" /> : null}
             </button>
             <button className={`nav-item ${view === "runs" ? "active" : ""}`} onClick={() => setView("runs")}>
               <Icon name="runs" size={15} /> Runs & 证据
@@ -1176,6 +1961,14 @@ export function App() {
               </button>
               {error ? <div className="banner error">{error}</div> : null}
             </div>
+          ) : view === "convoy" ? (
+            <ConvoyView
+              convoy={convoy}
+              onStart={() => setConvoyModalOpen(true)}
+              onInteract={interactConvoy}
+              onInterrupt={() => void interruptConvoy()}
+              onOpenRun={(runId) => void openRunDetail(runId)}
+            />
           ) : view === "runs" ? (
             <RunsView
               api={api}
@@ -1186,6 +1979,7 @@ export function App() {
               loading={loadingRun}
               onRefresh={() => void refreshRuns()}
               onSelect={(id) => void loadRunDetail(id)}
+              onCreateConvoy={() => setConvoyModalOpen(true)}
               onAttestation={(attemptId) =>
                 void api
                   .attestation(attemptId)
@@ -1204,6 +1998,9 @@ export function App() {
               selectedBatchId={selectedBatchId}
               onSelect={setSelectedBatchId}
               onRefresh={() => void refreshInbox()}
+              onAddTodo={addTodo}
+              onRemoveTodo={removeTodo}
+              onStartBatch={startBatch}
             />
           ) : (
             <div className="chat-layout">
@@ -1454,6 +2251,125 @@ export function App() {
       </div>
 
       {showOpen ? openProjectModal : null}
+      {convoyModalOpen && project ? (
+        <div className="modal-overlay" onClick={() => setConvoyModalOpen(false)}>
+          <div className="modal-card wide" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-icon">
+              <Icon name="bolt" size={24} />
+            </div>
+            <h2>启动 Convoy</h2>
+            <p className="muted">Driver 只读规划并提交 PlanCard，确认后在隔离 worktree 执行 Worker 并返回证据。</p>
+            <textarea
+              className="text-input modal-textarea"
+              placeholder="描述任务目标，例如：修复 src/calc.js 的 add 函数并让测试通过"
+              value={convoyGoal}
+              onChange={(event) => setConvoyGoal(event.target.value)}
+              autoFocus
+            />
+            <div className="inbox-form-row modal-row">
+              <label className="inline-field">
+                Worker
+                <select
+                  className="select"
+                  value={convoyWorker}
+                  onChange={(event) => setConvoyWorker(event.target.value as "default" | "native" | "codex")}
+                >
+                  <option value="default">配置默认（{project.workerDefault}）</option>
+                  <option value="native">native</option>
+                  <option value="codex">codex</option>
+                </select>
+              </label>
+              <label className="inline-field">
+                Driver 模型
+                <select
+                  className="select"
+                  value={convoyModel || project.models.driver}
+                  onChange={(event) => setConvoyModel(event.target.value)}
+                >
+                  {[...new Set([project.models.driver, project.models.worker, project.models.testAuthor])].map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="modal-actions">
+              <button className="btn ghost" onClick={() => setConvoyModalOpen(false)}>
+                取消
+              </button>
+              <button className="btn primary" disabled={!convoyGoal.trim() || convoySubmitting} onClick={() => void startConvoy()}>
+                {convoySubmitting ? <span className="spinner small" /> : <Icon name="bolt" size={14} />} 启动
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {settingsOpen && project ? (
+        <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
+          <div className="modal-card wide" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-icon">
+              <Icon name="settings" size={24} />
+            </div>
+            <h2>项目设置</h2>
+            <p className="muted">
+              项目：<span className="mono">{project.cwd}</span>
+              {project.branch ? ` · 分支 ${project.branch}` : ""}
+            </p>
+            <div className="settings-section">
+              <div className="section-title">模型配置（~/.yf/config.yaml）</div>
+              <div className="settings-grid">
+                <span className="label">Driver</span>
+                <span className="mono">{project.models.driver}</span>
+                <span className="label">Worker</span>
+                <span className="mono">{project.models.worker}</span>
+                <span className="label">Codex</span>
+                <span className="mono">{project.models.codex}</span>
+                <span className="label">Test Author</span>
+                <span className="mono">{project.models.testAuthor}</span>
+              </div>
+            </div>
+            <div className="settings-section">
+              <div className="section-title">命令审批白名单（.yf/policy.yaml）</div>
+              <div className="inbox-form-row">
+                <input
+                  className="text-input compact"
+                  placeholder='命令类，例如 "pnpm test"'
+                  value={policyInput}
+                  onChange={(event) => setPolicyInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void allowPolicy();
+                  }}
+                />
+                <button className="btn primary small" disabled={!policyInput.trim()} onClick={() => void allowPolicy()}>
+                  添加白名单
+                </button>
+              </div>
+              {policyCommands.length === 0 ? (
+                <div className="empty-inline">白名单为空</div>
+              ) : (
+                <div className="policy-list">
+                  {policyCommands.map((command) => (
+                    <div key={command} className="policy-row">
+                      <code>{command}</code>
+                      <button className="btn ghost small" onClick={() => void revokePolicy(command)}>
+                        移除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="muted tiny">危险命令（递归删除、git push、下载即执行等）永远不会被白名单放行。</div>
+            </div>
+            <div className="modal-actions">
+              <button className="btn primary" onClick={() => setSettingsOpen(false)}>
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {toast ? (
         <div className={`toast ${toast.kind}`}>
           {toast.kind === "error" ? <Icon name="x" size={14} /> : <Icon name="check" size={14} />}
