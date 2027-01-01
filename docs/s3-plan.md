@@ -1,6 +1,6 @@
 # YFcode S3 开发规划：先把 CLI 做成好用的 Agent Shell
 
-> 状态：S3.1 已完成（2026-12-30）；S3.2+ 待启动
+> 状态：S3.1 已完成；S3.2/S3.3 Desktop-first（见 ADR-0007）
 > 前置：S2 完成（`6011f57`）。S3.1 先做 Agent 级 CLI；网页驾驶舱后移 S4。与 v4-plan §19 冲突处以本文为准。
 
 ## 1. 原则：CLI 是第一个前端，不是业务层
@@ -30,7 +30,18 @@
 - 模型切换：`/model <id>` 或启动 `--model`，下一回合生效并记录到会话状态；`/status` 显示当前模型、session、cwd、token 累计与运行状态。
 - Convoy 内嵌入口：`/run <goal>` / `/convoy <goal>` 在终端内启动现有 Convoy 流程（PlanCard/ResultCard/审批/证据）；完整证据浏览面板与网页仍留后续。
 
-### S3.2+（后续）
+### S3.2 · 本地工作台服务（Desktop 地基）
+
+- 新增 `apps/server`：仅回环 + token 鉴权的 HTTP/SSE 服务，复用 `AgentShellSession` 与 Ledger/ArtifactStore/Attestation。
+- API：`/api/health`、`/api/open`、`/api/sessions`、`/api/chat/*`（start/send/follow-up/interrupt/approval/model/slash/get）、`/api/events`（SSE）、`/api/runs` `/api/runs/:id` `/api/attempts/:id/attestation` `/api/todo` `/api/inbox`。
+
+### S3.3 · Desktop MVP（Electron + React）
+
+- `apps/desktop`：Electron 主进程启动本地服务并加载 React 渲染页面（默认 127.0.0.1 + 随机 token）。
+- 工作台界面：顶部项目/连接状态；左侧会话列表与 Runs/Inbox 导航；中间 Agent 对话流（流式、工具卡片、审批卡片、插话/中断、多行输入）；右侧检查面板（模型/分支/tokens/会话/快捷命令/最新工具）；Runs 详情（证据/命令/范围检查/IntentMap/Attestation）与 Todo/Inbox 只读视图。
+- 先交付开发运行版（`pnpm --filter @yfcode/desktop dev`），不做安装包/自动更新。
+
+### S3.4+（后续）
 
 - Codex app-server（审批往返、中断、steer）、Claude Code 适配器；
 - 试驾 2-lane、任意决策点 fork、能力卡/Fit Check/本地失败剧本；

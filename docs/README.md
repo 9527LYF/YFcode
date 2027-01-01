@@ -16,6 +16,7 @@
 | [adr/0004-s1-scope.md](adr/0004-s1-scope.md) | S1 范围、四个增量顺序与 setup 缓存/权限信封/批处理自治/预算计程的取舍 | 已接受 |
 | [adr/0005-s2-scope.md](adr/0005-s2-scope.md) | S2 范围、五个增量顺序与 L1/L2/IntentMap/Attestation/瘦身的取舍 | 已接受 |
 | [adr/0006-s3-cli-first-shell.md](adr/0006-s3-cli-first-shell.md) | S3 优先 CLI Agent Shell，headless session 作为 CLI/TUI/Web 共用核心 | 已接受 |
+| [adr/0007-desktop-first-workbench.md](adr/0007-desktop-first-workbench.md) | Desktop-first：Electron + 本地工作台服务 + 复用 headless 核心 | 已接受 |
 | [reference/source-audit-2026-12.md](reference/source-audit-2026-12.md) | 5 个开源项目逐条核对结果与修正、本机环境/CLI/OpenCode Go 实测事实 | 只读参考 |
 | [reference/v3-three-innovations-plan.md](reference/v3-three-innovations-plan.md) | v3 原文归档：源码研读细节、13 项创新、Phase 2–4 详细设计储备 | 归档（不再作范围依据） |
 
