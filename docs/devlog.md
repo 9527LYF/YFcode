@@ -442,3 +442,19 @@ S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repr
 - `apps/cli/test/tui.test.ts` 5 个用例：斜杠/`@文件`补全、审批键安全映射与参数摘要；Ink 组件渲染并发送消息收到流式回复、`/help`；审批面板显示并 `[a]` 后回合继续；非 TTY 无目标报 UsageError。
 - **真实 Windows 终端 smoke（`yf-s3-smoke-1`，OpenCode Go DeepSeek V4.1 Flash）**：`yf chat` 启动 Ink TUI → 输入中文消息 → 真实流式回复 `CLI_OK`，状态栏显示模型/session/`1540/5 tok` → `/exit` 正常退出；生成 `session_da548ece1fa4.json`（3 messages/1 turn/1540 in/5 out）；`yf chat --continue` 恢复显示历史消息、模型、session、tokens，且 `/exit` 正常退出。
 - **体验修复（用户反馈：输入“你好”却触发 git status/Get-ChildItem 并多次审批）**：AgentShell 新增 `isSmallTalk`（问候/寒暄/感谢/自我介绍）并在该回合以 `disableTools: true` 调用 AgentLoop（请求 `tools: []`，即使模型幻觉工具调用也直接拒绝且不触发审批）；Worker/AgentShell 系统提示新增规则：问候类消息直接文字回复不调用工具，只读查看优先 `read_file/glob/grep` 而非 bash，确实需要 shell 时避免分号/`&&`/管道拼接以减少复合命令审批。新增测试：`isSmallTalk` 正反例 + 问候回合 `gateway.requests[0].tools == []` 且无 approval/tool_started 事件；`pnpm test` 相关 11 用例通过。
+
+## S3.2 · 本地工作台服务（Desktop 地基）（2026-12-30）— 完成
+
+**交付**
+
+- `apps/server`（`@yfcode/server`）新增 `startWorkbenchServer` 与 CLI 入口（打印 `YF_WORKBENCH_READY {url,token,port,cwd}`）：
+  - 本地 HTTP + SSE，仅默认回环监听；除 `/api/health` 外所有接口要求 `?token=` 或 `x-yf-token`；CORS 允许本地桌面渲染进程；
+  - 项目/会话：`POST /api/open`（目录/配置/模型/分支）、`GET /api/sessions?cwd=`、`POST /api/chat/start`（新会话/按 id 恢复/`continue`/模型覆盖，复用 `AgentShellSession` + agent-sessions 持久化）；
+  - 对话动作：`POST /api/chat/:id/send|follow-up|interrupt|approval|model|slash`、`GET /api/chat/:id`；sessions map 内存持有 active session 并订阅事件广播 SSE；`GET /api/events` 推送 `{scope:"session",sessionId,event}`；
+  - 驾驶舱只读数据：`GET /api/runs?cwd=`、`GET /api/runs/:runId`（run/flight/tasks/attempts + evidence + diff patch + Attestation JSON/Markdown）、`GET /api/attempts/:attemptId/attestation`、`GET /api/todo`、`GET /api/inbox?cwd=`；
+  - 统一 JSON 错误、请求体大小限制、SSE 心跳、关闭时保存会话。
+- 复用既有 `AgentShellSession`/Ledger/ArtifactStore/Attestation，不新增数据格式；`pnpm install` 更新 workspace lock（新增 apps/server）。
+
+**验证**
+
+- `pnpm typecheck` 通过；`apps/server/test/workbench-server.test.ts` 通过：auth 401/health、open、会话列表、SSE 实时事件（真实 ScriptedGateway 文本 + 审批往返通过 POST approval 完成）、smalltalk 无工具/审批事件、slash `/model` 切换、会话持久化列表、Runs 详情（evidence verified + diff patch + Attestation Markdown）、todo/inbox 读取。
