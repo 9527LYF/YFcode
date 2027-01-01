@@ -104,6 +104,16 @@ pnpm test        # vitest run
 pnpm typecheck   # tsc -p tsconfig.json --noEmit
 ```
 
+## 桌面端 Workbench（Electron）
+
+```bash
+pnpm desktop     # = pnpm --filter @yfcode/desktop dev：构建渲染层并启动 Electron
+```
+
+- 主进程启动本地 `apps/server`（仅 `127.0.0.1` + 随机 token，HTTP/SSE），渲染进程通过 token 鉴权访问，不直接接触 Node/文件系统。
+- S3.3 Desktop MVP 已包含：项目打开、Solo Agent 对话（流式/工具卡片/审批/插话/中断）、会话列表与恢复、模型切换、右侧状态/快捷命令/最近工具、Runs & Evidence（证据/diff/IntentMap/Attestation）、Inbox & BatchReport 只读视图。
+- 需要本机 Node 24 + 仓库内 `tsx`（开发运行版，暂未做安装包/自动更新）。如果 Electron 首次下载因本机 CA/代理失败，可用 `NODE_OPTIONS=--use-system-ca` 重新运行 electron 的 `install.js`（详见 `docs/devlog.md` S3.3）。
+
 `pnpm test` 与 `pnpm typecheck` 也登记在本仓库 `.yf/project.yaml` 的 `commands` 中，作为 Convoy 验证阶段可引用的命令名（`test`、`typecheck`）。
 
 ## 文档入口

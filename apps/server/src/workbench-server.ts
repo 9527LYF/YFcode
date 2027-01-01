@@ -168,6 +168,7 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions = {})
     sessionId: session.state.sessionId,
     state: session.state,
     transcript: session.getTranscript(),
+    pendingApproval: session.pendingApproval ?? null,
   });
 
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {

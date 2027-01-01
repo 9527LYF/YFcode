@@ -231,7 +231,7 @@ export class AgentShellSession {
   #running = false;
   #controller: AbortController | null = null;
   #approvalCounter = 0;
-  #pendingApproval?: { requestId: string; resolve: (response: ApprovalResponse) => void };
+  #pendingApproval?: { requestId: string; request: ApprovalRequest; resolve: (response: ApprovalResponse) => void };
 
   constructor(options: AgentShellSessionOptions) {
     this.#cwd = path.resolve(options.cwd);
@@ -284,6 +284,12 @@ export class AgentShellSession {
 
   getTranscript(): ShellTranscriptMessage[] {
     return transcriptFromMessages(this.#loop.messages);
+  }
+
+  /** Current pending approval request (for UI refresh after a page reload), if any. */
+  get pendingApproval(): { requestId: string; request: ApprovalRequest } | undefined {
+    const pending = this.#pendingApproval;
+    return pending ? { requestId: pending.requestId, request: pending.request } : undefined;
   }
 
   subscribe(listener: (event: AgentShellEvent) => void): () => void {
@@ -368,6 +374,7 @@ export class AgentShellSession {
     return new Promise((resolve) => {
       this.#pendingApproval = {
         requestId,
+        request,
         resolve: (response) => {
           this.#pendingApproval = undefined;
           this.#emit({ type: "approval_resolved", requestId, decision: response });

@@ -458,3 +458,27 @@ S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repr
 **验证**
 
 - `pnpm typecheck` 通过；`apps/server/test/workbench-server.test.ts` 通过：auth 401/health、open、会话列表、SSE 实时事件（真实 ScriptedGateway 文本 + 审批往返通过 POST approval 完成）、smalltalk 无工具/审批事件、slash `/model` 切换、会话持久化列表、Runs 详情（evidence verified + diff patch + Attestation Markdown）、todo/inbox 读取。
+
+## S3.3 · Desktop MVP（Electron + React 工作台）（2026-12-30）— 完成
+
+**交付**
+
+- 新增 `apps/desktop`（Electron + Vite + React + TypeScript）：
+  - `electron/main.cjs`：启动本地 `apps/server`（`node --import tsx`，`127.0.0.1:0` 随机端口随机 token），解析 `YF_WORKBENCH_READY` 后加载构建后的渲染页面并传入 `api/token/project`；默认项目取 `YF_DESKTOP_PROJECT`/`INIT_CWD`/当前目录；关闭窗口/退出时杀掉服务子进程；`YF_DESKTOP_SMOKE=1` 可自动加载并输出页面文本后退出；安全选项 `contextIsolation: true, nodeIntegration: false, sandbox: true`；无原生菜单。
+  - 渲染层：`src/renderer/App.tsx`（工作台 UI）、`api.ts`（HTTP/SSE 客户端）、`state.ts`（纯 UI 事件 reducer/审批快捷键，供测试）、`styles.css`（深色桌面样式）。
+  - UI 结构：
+    - 顶栏：YFcode 品牌、项目 pill（点击切换项目）、git 分支、模型下拉切换、刷新、本地服务连接指示；
+    - 左侧边栏：新对话、对话/Runs & 证据/收件箱导航、当前仓库会话列表（标题/模型/时间，点击恢复）；
+    - 对话工作台：项目/会话标题、流式助手消息、用户气泡、工具调用卡片（名称/参数摘要/状态/耗时/错误预览）、notice 卡片、运行中 spinner；输入框多行（Enter 发送/Shift+Enter 换行），运行中 Enter 走 follow-up 插话、停止按钮中断；
+    - 审批卡片：显示命令/原因/危险标记/命令类，允许一次 / 本会话允许（危险/复合命令禁用）/ 拒绝；支持 a/s/d 键盘快捷键（焦点不在输入框时）；与 CLI 相同安全语义；
+    - 右侧检查面板：运行状态/回合/Tokens/Session/模型、快捷命令（/status /diff /help，Runs/证据与收件箱跳转）、最近工具、项目路径/worker/验证命令；
+    - Runs & Evidence 页面：Run 列表 + 详情，展示 Attempt 的 verdict/worker/level、改动/范围/Tokens/证据 ID、验证命令 exit/duration、L1 repro、L2 门禁与 independence tier、IntentMap（条款/hunk/未映射/scopeRisks）、逐行 diff 折叠、Delivery Attestation Markdown 折叠、FlightState/事件时间线折叠；
+    - Inbox & Batch 页面：收件箱任务列表（state/reason/paths/depends）与批次列表 + BatchReport 详情（预算/并发/totals、逐项状态/原因/tokens/activeMs、集成测试、notes）。
+  - 快捷斜杠：`/new` `/clear` `/runs` `/todo` `/inbox` `/resume <id|last>` `/attest <attemptId>` `/model` `/status` `/diff` `/help`；桌面端对 `/new` `/runs` 等直接切换会话/视图，避免 CLI-only 语义。
+- 根脚本 `pnpm desktop`（`pnpm --filter @yfcode/desktop dev`）；`pnpm typecheck` 现同时检查根 TS 与 `apps/desktop/tsconfig.json`（DOM/JSX 独立配置）。
+- 安装说明：`pnpm install` 允许 electron build（`pnpm-workspace.yaml` `allowBuilds.electron: true`）；本机首次下载 Electron 二进制因代理证书失败，使用 `NODE_OPTIONS=--use-system-ca node node_modules/.pnpm/electron@39.8.10/node_modules/electron/install.js` 完成下载（后续可写入安装文档/换镜像）。
+
+**验证**
+
+- `pnpm typecheck` 通过（根 + desktop）；`apps/desktop/test/state.test.ts` 2 个用例通过（transcript 恢复、流式增量、工具开始/结束、审批事件、notice、危险/复合命令快捷键安全）；`apps/server` 测试通过；`pnpm --filter @yfcode/desktop build` 成功（Vite 产出 renderer 约 263KB JS / 25KB CSS）。
+- **Electron 真实启动 smoke**：`YF_DESKTOP_SMOKE=1` 启动 Electron 主进程 → 自动拉起本地工作台服务 → 加载 `dist/renderer/index.html` → 恢复 `yf-s3-smoke-1` 历史会话与消息；页面文本包含 YFcode/Agent Workbench/会话列表/对话流/运行状态/快捷命令/项目/最近工具，15 个按钮，`hasBrand=true`，自动退出成功。

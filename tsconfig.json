@@ -1,10 +1,12 @@
 {
   "extends": "./tsconfig.base.json",
   "include": [
-    "apps/*/src/**/*.ts",
-    "apps/*/src/**/*.tsx",
-    "apps/*/test/**/*.ts",
-    "apps/*/test/**/*.tsx",
+    "apps/cli/src/**/*.ts",
+    "apps/cli/src/**/*.tsx",
+    "apps/cli/test/**/*.ts",
+    "apps/cli/test/**/*.tsx",
+    "apps/server/src/**/*.ts",
+    "apps/server/test/**/*.ts",
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
     "vitest.config.ts"
