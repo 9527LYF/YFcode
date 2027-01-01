@@ -14,6 +14,7 @@ import {
   ScriptedGateway,
   createFakeClaudeCommand,
   createFakeCodexCommand,
+  createFakePiCommand,
   dispatchCall,
   fixCalcToolCall,
   makeConvoyRepo,
@@ -439,6 +440,68 @@ describe("yf run / yf runs (CLI layer)", () => {
       else process.env.FAKE_CLAUDE_LOG = previousLog;
       if (previousKey === undefined) delete process.env.OPENCODE_API_KEY;
       else process.env.OPENCODE_API_KEY = previousKey;
+    }
+  });
+
+  it("dispatches to the real Pi worker adapter via --worker pi (fake pi executable) and shows its version on the ResultCard", async () => {
+    const fixture = repo();
+    const fakePi = createFakePiCommand(path.join(fixture.base, "fake-pi-bin"));
+    const previousMode = process.env.FAKE_PI_MODE;
+    const previousLog = process.env.FAKE_PI_LOG;
+    const previousKey = process.env.OPENCODE_API_KEY;
+    const previousGh = process.env.GH_TOKEN;
+    const fakeLog = path.join(fixture.base, "fake-pi-call.json");
+    process.env.FAKE_PI_MODE = "success";
+    process.env.FAKE_PI_LOG = fakeLog;
+    process.env.OPENCODE_API_KEY = "sk-canary-secret-123";
+    process.env.GH_TOKEN = "ghp_canary_token";
+    try {
+      const driver = new ScriptedGateway([
+        planSubmitCall(planDraft()),
+        dispatchCall(),
+        textEvents("Pi Worker 已修复并验证通过。"),
+      ]);
+      const prompter = new ScriptedPrompter(["y", "m"]);
+      const out = collector();
+      const result = await runConvoyCommand({
+        cwd: fixture.repo,
+        goal: "修复 add 函数",
+        env: envFor(fixture),
+        paths: fixture.paths,
+        isTTY: false,
+        prompter,
+        worker: "pi",
+        gatewayFor: (role) => (role === "driver" ? driver : new ScriptedGateway([])),
+        piCommand: fakePi,
+        write: out.write,
+        printError: out.printError,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(out.text).toContain("Worker: pi 1.12.0");
+      expect(out.text).toContain("VERIFIED");
+      expect(out.text).toContain("✓ test");
+      expect(out.text).toContain(`Run ${result.runId} 已完成`);
+      expect(driver.requests).toHaveLength(3);
+      expect(readFileSync(path.join(fixture.repo, "src", "calc.js"), "utf8")).toBe("exports.add = (a, b) => a - b;\n");
+      const call = JSON.parse(readFileSync(fakeLog, "utf8")) as {
+        args: string[];
+        prompt: string;
+        hasOpenCodeKey: boolean;
+        hasOtherSecret: boolean;
+      };
+      expect(call.hasOpenCodeKey).toBe(true);
+      expect(call.hasOtherSecret).toBe(false);
+      expect(call.args).toEqual(["--mode", "json", "-p", "--no-session", "--no-approve"]);
+      expect(call.prompt).toContain("修复 add 函数");
+    } finally {
+      if (previousMode === undefined) delete process.env.FAKE_PI_MODE;
+      else process.env.FAKE_PI_MODE = previousMode;
+      if (previousLog === undefined) delete process.env.FAKE_PI_LOG;
+      else process.env.FAKE_PI_LOG = previousLog;
+      if (previousKey === undefined) delete process.env.OPENCODE_API_KEY;
+      else process.env.OPENCODE_API_KEY = previousKey;
+      if (previousGh === undefined) delete process.env.GH_TOKEN;
+      else process.env.GH_TOKEN = previousGh;
     }
   });
 

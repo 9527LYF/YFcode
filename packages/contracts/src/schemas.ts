@@ -16,10 +16,10 @@ export const isoDateTimeSchema = z
 export const taskTypeSchema = z.enum(["bugfix", "feature", "refactor", "tests", "docs", "chore"]);
 export type TaskType = z.infer<typeof taskTypeSchema>;
 
-export const workerKindSchema = z.enum(["native", "codex", "claude", "auto"]);
+export const workerKindSchema = z.enum(["native", "codex", "claude", "pi", "auto"]);
 export type WorkerKind = z.infer<typeof workerKindSchema>;
 
-export const concreteWorkerKindSchema = z.enum(["native", "codex", "claude"]);
+export const concreteWorkerKindSchema = z.enum(["native", "codex", "claude", "pi"]);
 export type ConcreteWorkerKind = z.infer<typeof concreteWorkerKindSchema>;
 
 export const changedFileSchema = z.object({

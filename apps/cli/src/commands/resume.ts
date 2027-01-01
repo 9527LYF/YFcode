@@ -38,6 +38,7 @@ export interface ResumeCommandOptions {
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
   claudeCommand?: string;
+  piCommand?: string;
   signal?: AbortSignal;
 }
 
@@ -106,6 +107,7 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
       observerFor,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
       ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
+      ...(options.piCommand ? { piCommand: options.piCommand } : {}),
       signal: controller.signal,
     });
     write("\n");

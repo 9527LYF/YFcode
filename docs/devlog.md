@@ -538,3 +538,37 @@ S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repr
 - `models.claude` 默认 `inherit`：Claude Code 的认证/模型路由方式与 Codex 不同（本机 Claude 配置为自有 provider/model，例如 `opencode-go/glm-5.3`），强行默认传 `models.worker` 的 DeepSeek id 可能不被 Claude Code 识别；需要指定模型时设 `models.claude: <model-id>` 即可传 `--model`。
 - Claude Code Worker 是一次性 headless 适配器：`--dangerously-skip-permissions` 不提供 OS 级隔离，依赖 attempt worktree 隔离 + 独立验证器 + 范围检查（越界判 needs_review）兜底；不支持运行中审批转发/steer/交互式 `claude` resume，只应在可信本机仓库使用。Codex app-server 的审批往返/中断/steer 留待后续。
 - Claude 自身 session id 保留在 `claude.event` 与 `session.closed.claudeSessionId` 中；YF 的 `outcome.sessionId` 仍使用本地 `session_*` 以保持 SessionLog 文件命名与 Codex 适配器一致。
+
+## S3.6 · Pi 外部 Worker 适配器与四 Worker 统一接入（2026-12-30）— 完成
+
+**交付**
+
+- 新增 `@yfcode/adapter-pi`（依据本机 `pi 1.12.0` 实测输出与 `D:\YFcode-refs\pi\packages\coding-agent\docs\{cli-integration,json,message-types}.md` 协议编写）：
+  - `detect.ts`：`detectPi` 执行 `pi --version` 解析版本（实测输出 `1.12.0`），缺失/超时/非 0 退出给出可读错误。
+  - `parser.ts`：`PiEventAccumulator` 增量解析 `pi --mode json -p` 严格 JSONL：`session` 头（session id/cwd）、`agent_start`/`turn_start`、`message_update.assistantMessageEvent.text_delta`（`thinking_*`/`toolcall_*` 等流内事件不暴露）、`message_end`（assistant 文本、model/provider、usage 逐轮累加 input/output/cacheRead/cacheWrite/costUsd、stopReason `pending/stop/length/toolUse/error/aborted/deferred`、errorMessage）、`tool_execution_start/end`（按 toolCallId 关联，提取 command/path/pattern 等参数摘要与 result.content 文本，isError/durationMs）、`auto_retry_start/end`（自动重试后的成功清除暂态错误，最终失败记错）、`compaction_*`/`extension_error`、`agent_end`/`agent_settled`（aborted 判失败）；未知/畸形行原样保留并计数、永不抛错；任意分片与末行无换行正确处理。
+  - 关键协议点：Pi JSON 模式在 assistant 失败/中止时**可能仍以退出码 0 结束**（实测文档：错误响应出现在事件流中，进程不因模型错误非 0 退出），因此 runner 以事件终态（stopReason/errorMessage/auto_retry_end/agent_settled/文本截断）判失败，而不是只看退出码；多轮 assistant（如先 toolUse 后 stop）usage 累加为 Worker 总 tokens；prompt 经 stdin 传入（实测 `'...' | pi --mode json -p --no-session` 正常），避免 Windows 参数/换行限制。
+  - `runner.ts`：`PiWorkerRunner` 调用 `pi --mode json -p --no-session --no-approve [--approve] [--model <id>]`（默认 `--no-approve` 不加载信任受限的项目级 `.pi` 配置/扩展；嵌入选项 `approveProject: true` 可改 `--approve`），cwd 为隔离 attempt worktree。事件桥接 `AgentObserver`（text_delta → onTextDelta；tool start/end → onToolStarted/onToolFinished）、归一化事件写独立 SessionLog（`pi.event`，脱敏）、raw stdout/stderr/prompt 入 ArtifactStore；`piChildEnv` 用 `scrubEnv` 剥离无关凭据（如 `GH_TOKEN`/`NPM_TOKEN`），同时保留 Pi 文档列出的 provider 凭据环境变量（含 `OPENCODE_API_KEY`/`ANTHROPIC_API_KEY`/`DEEPSEEK_API_KEY`/`OPENAI_API_KEY` 等）与 `PI_*` 配置变量；stderr 摘要并入非 0 退出错误；超时/取消杀进程树（POSIX 进程组、Windows `taskkill /T /F`）；`buildPiPrompt` 注入冻结合同、allowedPaths、mustNotEdit、权限信封、L1 repro / L2 门禁、brief 与 feedback。
+- 合同/配置：`concreteWorkerKindSchema` 与 `workerKindSchema` 增加 `pi`；`models.pi` 默认 `"inherit"`（沿用 Pi 自身配置/默认模型；本机实测默认 `opencode-go/kimi-k3.1-pro`）；`limits.piTimeoutSec` 默认 1200；`worker.default` 可设为 `pi`；`#resolveWorkerKind` 中 `auto` 跟随配置默认具体 Worker（`codex`/`claude`/`pi`，否则 `native`）；`fallbackToNative=true` 时统一对所有非 native 外部 Worker（Codex/Claude/Pi）生效。
+- 编排/入口：`ConvoySession`/`runConvoyResume`/`runBatch` 默认装配 `native/codex/claude/pi` 四个 runner（测试可通过 `piCommand` 注入）；CLI `yf run --worker pi`、`yf resume`、`yf inbox start --worker pi`、Agent Shell `/model` 状态、Driver 提示词（`workerKind` 可 native/codex/claude/pi）全部更新；`apps/server` Convoy/Inbox worker 校验接受 `pi`；Desktop Convoy 启动弹窗、Inbox 批量表单 Worker 下拉新增 `pi`，项目设置显示 `models.pi`。
+- **Codex 接入状态**：Codex Worker 早在 M4 已作为一等外部 Worker 接入（`codex exec --json`，`--worker codex`、`models.codex` 默认 DeepSeek V4.1 Flash、`limits.codexTimeoutSec`、CLI/Convoy/Inbox/Desktop 全入口、失败回退 native）；本轮保持其代码路径并纳入全部回归（adapter-codex / convoy-codex / CLI fake codex / retry 测试均通过）。Codex app-server 的实时审批往返/中断/steer 仍未实现，属于后续 S3.7+。
+- 测试 double：`fixtures/pi/fake-pi.mjs` 支持 `FAKE_PI_MODE=success|out-of-range|no-change|exit1|error-result|aborted|length|timeout`，通过 `FAKE_PI_LOG` 记录 args/prompt/cwd、是否保留 `OPENCODE_API_KEY`、是否泄漏 `GH_TOKEN`/`NPM_TOKEN`。
+
+**验证**
+
+- `pnpm typecheck`（根 + desktop）通过。
+- `pnpm test`：49 个测试文件、**307 通过 / 1 跳过（308）**。
+  - `packages/adapter-pi/test/parser.test.ts`（5）：成功流归一化（忽略 thinking/toolcall 流增量、两轮 assistant usage 累加为 100 in / 20 out / cacheRead 5 / cacheWrite 1 / cost 0.0123、工具 start/end、agent_settled）；任意分片/无尾换行；畸形/未知行保留 + 文档内 no-op 事件忽略 + 各类 tool args/result 提取；error/aborted/length/deferred 失败判定；自动重试成功后清除暂态错误、最终重试失败保留致命错误。
+  - `packages/adapter-pi/test/runner.test.ts`（13）：`piChildEnv`（保留 Pi provider key、剥离无关凭据）；`detectPi`；fake pi 成功链路（args `--mode json -p --no-session --no-approve`、stdin prompt、cwd、环境、observer 文本增量/工具、summary、tokens 100/20、SessionLog 脱敏与 artifact）；具体模型 `--model` + `approveProject:true` 传 `--approve`；越界改动仍 done；exit-0 + error 消息判 failed 且保留 tokens 10/2；aborted 消息失败（tokens 5/1）；length 截断失败（tokens 20/5）；exit1 stderr 错误详情；超时杀进程树；CLI 缺失可读报错；运行中 abort→cancelled；预取消短路。
+  - `packages/orchestrator/test/convoy-pi.test.ts`（8）：fake pi 经真实 Convoy 编排 executed→独立验证 test exit 0→verified→merge 集成分支（主检出未动、Worker `pi 1.12.0`、tokens 100/20、环境保留 OpenCode key 且无 GH_TOKEN 泄漏、SessionLog 脱敏）；`worker.default=pi` 时 `workerKind=auto` 解析为 pi；越界→needs_review；exit1→error；error-result→error（tokens 10/2）；`limits.piTimeoutSec=1` 超时→error；缺失 CLI→error；exit1 后按 `retry` 自动回退 native 重试并 verified（合同仍 pi，attempt 记录 pi/error + native/verified）。
+  - `apps/cli/test/run.test.ts` 新增 `--worker pi` fake pi 全流程（ResultCard 显示 `Worker: pi 1.12.0`、VERIFIED、`✓ test`、合并完成、主检出未动）；`packages/core/test/config.test.ts` 新增 `worker.default: pi`、`models.pi` 与 `piTimeoutSec` 配置解析用例。
+- **真实 Pi smoke（本机 `pi 1.12.0`，`models.pi=inherit` 沿用本机 Pi 配置，实测默认模型 `opencode-go/kimi-k3.1-pro`；临时仓库 + 临时 YF_HOME，不触碰 D:\YFcode）**：
+  - 运行 `yf run --worker pi "修复 src/calc.js 的 add 函数（当前是减法），让 tests/calc.test.js 通过；只修改 src/calc.js。"`，真实 Driver `deepseek-v4.1-flash` 只读调研（一次 plan_submit 参数被模型输出成字符串后自行纠正）→ PlanCard 显示 **Worker：pi** 与 L1 repro（基线红 exit 1，重跑 2 次确认）→ 用户 `y` 确认。
+  - Pi 以 JSON 模式在 attempt worktree 实际执行并流式回传 `read`×2、`edit`、`bash` 工具事件 → 总结仅修改 `src/calc.js:1`（`a - b` → `a + b`）、运行 `node tests/calc.test.js` 输出 `calc tests passed` → 独立验证器 `test` exit 0（98ms）→ **VERIFIED**（`attempt_d504eacb6d6c`，`evidence_22c0906f3b66`）；ResultCard 显示 `Worker: pi 1.12.0`，Worker tokens 6414 in / 535 out，Driver 33333 in / 2082 out，wall 80.6s / humanWait 39.9s / active 40.6s。
+  - 用户 `m` 合并到集成分支 `yf/integration/15eb`（Run `run_15eb4e7f9e25` 完成）；核对临时仓库主检出 `src/calc.js` 仍为 `a - b`（未触碰）、`git status --short` 干净，集成分支 `src/calc.js` 为 `a + b`。
+- **真实 Pi 协议探针（校准用）**：`pi --mode json -p --no-session --no-tools` 与 `--tools read` 实测：首行 `session` 头；assistant `message_update` 仅 delta（`thinking_delta`/`text_delta`），终态 `message_end` 为权威消息含 usage；工具事件为 `tool_execution_start/end`（`toolCallId`、`toolName`、`args`、`result.content`、`isError`、`durationMs`）；`turn_end`/`agent_end`/`agent_settled` 顺序与文档一致；stdin prompt 可用。
+
+**决定与边界**
+
+- `models.pi` 默认 `inherit`：Pi 的 provider/模型/认证来自其自身 `~/.pi/agent` 配置与 provider 环境变量，默认不强行指定模型；需要时在 `~/.yf/config.yaml` 设 `models.pi: opencode-go/deepseek-v4.1-flash`（或任意 Pi 支持的 `provider/model[:thinking]`）。
+- Pi Worker 使用一次性 JSON 模式（`-p --mode json --no-session`），不保留 Pi 自身会话（YF 的 SessionLog/Evidence 已完整记录），不支持运行中审批转发/steer/extension UI 对话框；`pi --mode rpc` 的双向控制留作后续增强。Pi 无内置权限系统/沙箱，默认 `--no-approve` 避免自动加载项目级 `.pi` 扩展，仍只应在可信本机仓库使用。
+- Pi 自身 session id 保留在 `pi.event`/`session.closed.piSessionId` 中；YF `outcome.sessionId` 仍为本地 `session_*`，与 Codex/Claude 适配器保持一致。

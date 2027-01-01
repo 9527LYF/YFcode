@@ -146,6 +146,24 @@ importers:
         specifier: ^8.0.0
         version: 8.0.0
 
+  packages/adapter-pi:
+    dependencies:
+      '@yfcode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@yfcode/core':
+        specifier: workspace:*
+        version: link:../core
+      '@yfcode/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@yfcode/workspace':
+        specifier: workspace:*
+        version: link:../workspace
+      cross-spawn:
+        specifier: ^8.0.0
+        version: 8.0.0
+
   packages/contracts:
     dependencies:
       zod:
@@ -199,6 +217,9 @@ importers:
       '@yfcode/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
+      '@yfcode/adapter-pi':
+        specifier: workspace:*
+        version: link:../adapter-pi
       '@yfcode/contracts':
         specifier: workspace:*
         version: link:../contracts

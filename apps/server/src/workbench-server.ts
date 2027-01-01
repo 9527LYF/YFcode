@@ -489,10 +489,10 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions = {})
         const cwd = path.resolve(typeof body.cwd === "string" && body.cwd ? body.cwd : options.initialCwd ?? process.cwd());
         const goal = typeof body.goal === "string" ? body.goal.trim() : "";
         if (!goal) throw new UsageError("goal 不能为空");
-        let workerOverride: "native" | "codex" | "claude" | undefined;
+        let workerOverride: "native" | "codex" | "claude" | "pi" | undefined;
         if (body.worker !== undefined) {
-          if (body.worker !== "native" && body.worker !== "codex" && body.worker !== "claude") {
-            throw new UsageError("worker 只支持 native、codex 或 claude");
+          if (body.worker !== "native" && body.worker !== "codex" && body.worker !== "claude" && body.worker !== "pi") {
+            throw new UsageError("worker 只支持 native、codex、claude 或 pi");
           }
           workerOverride = body.worker;
         }
@@ -750,10 +750,10 @@ export async function startWorkbenchServer(options: WorkbenchServerOptions = {})
           maxCostUsd = Number(body.maxCostUsd);
           if (!Number.isFinite(maxCostUsd) || maxCostUsd < 0) throw new UsageError("maxCostUsd 必须是非负数字");
         }
-        let workerOverride: "native" | "codex" | "claude" | undefined;
+        let workerOverride: "native" | "codex" | "claude" | "pi" | undefined;
         if (body.worker !== undefined && body.worker !== "" && body.worker !== "default") {
-          if (body.worker !== "native" && body.worker !== "codex" && body.worker !== "claude") {
-            throw new UsageError("worker 只支持 native、codex 或 claude");
+          if (body.worker !== "native" && body.worker !== "codex" && body.worker !== "claude" && body.worker !== "pi") {
+            throw new UsageError("worker 只支持 native、codex、claude 或 pi");
           }
           workerOverride = body.worker;
         }

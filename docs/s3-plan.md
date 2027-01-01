@@ -1,6 +1,6 @@
 # YFcode S3 开发规划：先把 CLI 做成好用的 Agent Shell
 
-> 状态：S3.1/S3.2/S3.3/S3.4/S3.5 已完成；Desktop-first（见 ADR-0007）
+> 状态：S3.1/S3.2/S3.3/S3.4/S3.5/S3.6 已完成；Desktop-first（见 ADR-0007）
 > 前置：S2 完成（`6011f57`）。S3.1 先做 Agent 级 CLI；网页驾驶舱后移 S4。与 v4-plan §19 冲突处以本文为准。
 
 ## 1. 原则：CLI 是第一个前端，不是业务层
@@ -53,7 +53,16 @@
 - 可靠性：环境剥离无关凭据（如 `OPENCODE_API_KEY`）与宿主嵌套 Claude 运行时标记，保留 Claude 自有认证/配置环境变量；stderr 摘要进入错误信息；超时/取消杀进程树；自动重试 `fallbackToNative=true` 时同样覆盖外部 Claude Worker（合同仍为 `claude`，attempt/evidence 如实记录）。
 - 测试：`packages/adapter-claude/test/{parser,runner}.test.ts` + `packages/orchestrator/test/convoy-claude.test.ts` + CLI fake claude 用例；并用真实本机 `claude 2.1.358` 在临时仓库跑通 `yf run --worker claude`（verified → 合并集成分支）。
 
-### S3.6+（后续）
+### S3.6 · Pi 外部 Worker 适配器与四 Worker 统一接入（已完成）
+
+- 新增 `@yfcode/adapter-pi`：`detectPi` 版本探测（实测 `1.12.0`）；`PiWorkerRunner` 以 `pi --mode json -p --no-session --no-approve [--approve] [--model <id>]`（prompt 经 stdin）一次性运行，解析 JSONL `session`、`assistant` 文本增量、`message_end`（多轮 usage 累加、`stopReason=error/aborted/length/deferred` 失败判定）、`tool_execution_start/end`、`auto_retry_*`、`agent_settled`，未知/畸形行原样保留不抛错；原始日志入 artifact、脱敏事件入 SessionLog。
+- `workerKind` 扩展为 `native | codex | claude | pi | auto`；Convoy、CLI（`yf run --worker pi`、`yf resume`、`yf inbox start --worker pi`）、本地服务与 Desktop（Convoy 弹窗/Inbox 批量 Worker 下拉、项目设置显示 `models.pi`）全部接入；`worker.default` 可设为 `pi`；`auto` 跟随配置默认具体 Worker；自动重试 `fallbackToNative=true` 时统一覆盖所有非 native 外部 Worker（Codex / Claude / Pi）。
+- 配置：`models.pi`（默认 `inherit` → 用 Pi 自身配置/默认模型；设具体模型才传 `--model`）、`limits.piTimeoutSec`（默认 1200）。
+- 环境：`piChildEnv` 剥离无关凭据（如 `GH_TOKEN`/`NPM_TOKEN`），保留 Pi 文档列出的 provider 凭据环境变量与 `PI_*` 配置变量；默认 `--no-approve`（嵌入选项 `approveProject: true` 可切 `--approve`）；超时/取消杀进程树。
+- Codex Worker 既有一等接入（`--worker codex`、`models.codex`、`limits.codexTimeoutSec`、回退 native）保持并随本里程碑全量回归；Codex app-server 的实时审批/steer 仍留后续。
+- 测试：`packages/adapter-pi/test/{parser,runner}.test.ts` + `packages/orchestrator/test/convoy-pi.test.ts` + CLI fake pi 用例；并用真实本机 `pi 1.12.0` 在临时仓库跑通 `yf run --worker pi`（verified → 合并集成分支）。
+
+### S3.7+（后续）
 
 - Codex app-server（审批往返、中断、steer）；
 - 试驾 2-lane、任意决策点 fork、能力卡/Fit Check/本地失败剧本；

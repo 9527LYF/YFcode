@@ -80,7 +80,7 @@ export function createProgram(): Command {
   program
     .command("run <goal...>")
     .description("Convoy 模式：Driver 只读规划并签合同，Worker 在隔离 worktree 执行，验证后交付证据")
-    .option("--worker <kind>", "指定 Worker 类型（native、codex 或 claude，默认取配置）")
+    .option("--worker <kind>", "指定 Worker 类型（native、codex、claude 或 pi，默认取配置）")
     .option("--model <id>", "覆盖 Driver 模型 id")
     .action(async (goalParts: string[], options: { worker?: string; model?: string }, command: Command) => {
       const globals = command.optsWithGlobals<GlobalOptions>();
@@ -210,7 +210,7 @@ export function createProgram(): Command {
     .option("--allow-protected <globs>", "逗号分隔：批次天花板允许修改的受保护路径/glob")
     .option("--allow-network", "批次天花板允许任务声明网络权限", false)
     .option("--allow-commands <classes>", "逗号分隔：额外预授权的非危险命令类（默认含项目 .yf/project.yaml 命名命令类）")
-    .option("--worker <kind>", "覆盖 Worker 类型：native、codex 或 claude")
+    .option("--worker <kind>", "覆盖 Worker 类型：native、codex、claude 或 pi")
     .option("--model <id>", "覆盖 Driver 模型 id")
     .action(
       async (

@@ -51,8 +51,10 @@ describe("loadConfig", () => {
     expect(config.models.driver).toBe(DEFAULT_MODEL);
     expect(config.models.worker).toBe(DEFAULT_MODEL);
     expect(config.models.claude).toBe("inherit");
+    expect(config.models.pi).toBe("inherit");
     expect(config.worker.default).toBe("native");
     expect(config.limits.claudeTimeoutSec).toBe(1200);
+    expect(config.limits.piTimeoutSec).toBe(1200);
     expect(config.retry).toEqual({ maxAutoRetries: 1, fallbackToNative: true });
   });
 
@@ -75,6 +77,27 @@ describe("loadConfig", () => {
     expect(config.models.codex).toBe(DEFAULT_CODEX_MODEL);
     expect(config.worker.default).toBe("claude");
     expect(config.limits.claudeTimeoutSec).toBe(900);
+  });
+
+  it("accepts pi as the default worker and a Pi model override", () => {
+    const home = tempHome();
+    writeFileSync(
+      path.join(home, "config.yaml"),
+      [
+        "models:",
+        "  pi: opencode-go/deepseek-v4.1-flash",
+        "worker:",
+        "  default: pi",
+        "limits:",
+        "  piTimeoutSec: 600",
+      ].join("\n"),
+      "utf8",
+    );
+    const config = loadConfig({ paths: resolveYfPaths({ env: { YF_HOME: home } }) });
+    expect(config.models.pi).toBe("opencode-go/deepseek-v4.1-flash");
+    expect(config.models.claude).toBe("inherit");
+    expect(config.worker.default).toBe("pi");
+    expect(config.limits.piTimeoutSec).toBe(600);
   });
 
   it("deep-merges a partial config over defaults", () => {

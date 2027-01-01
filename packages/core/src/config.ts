@@ -34,10 +34,11 @@ export const yfConfigSchema = z.strictObject({
     worker: z.string().min(1),
     codex: z.string().min(1),
     claude: z.string().min(1),
+    pi: z.string().min(1),
     testAuthor: z.string().min(1),
   }),
   worker: z.strictObject({
-    default: z.enum(["native", "codex", "claude", "auto"]),
+    default: z.enum(["native", "codex", "claude", "pi", "auto"]),
   }),
   limits: z.strictObject({
     maxSteps: z.strictObject({
@@ -47,6 +48,7 @@ export const yfConfigSchema = z.strictObject({
     commandTimeoutSec: z.number().int().positive(),
     codexTimeoutSec: z.number().int().positive(),
     claudeTimeoutSec: z.number().int().positive(),
+    piTimeoutSec: z.number().int().positive(),
   }),
   retry: retryConfigSchema,
 });
@@ -68,6 +70,7 @@ export function defaultConfig(): YfConfig {
       worker: DEFAULT_MODEL,
       codex: DEFAULT_CODEX_MODEL,
       claude: "inherit",
+      pi: "inherit",
       testAuthor: DEFAULT_MODEL,
     },
     worker: { default: "native" },
@@ -76,6 +79,7 @@ export function defaultConfig(): YfConfig {
       commandTimeoutSec: 300,
       codexTimeoutSec: 1200,
       claudeTimeoutSec: 1200,
+      piTimeoutSec: 1200,
     },
     retry: {
       maxAutoRetries: 1,

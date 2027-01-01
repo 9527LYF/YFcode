@@ -50,6 +50,7 @@ export interface InboxStartOptions extends InboxOptions {
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
   claudeCommand?: string;
+  piCommand?: string;
   signal?: AbortSignal;
 }
 
@@ -88,8 +89,8 @@ export async function runInboxStart(options: InboxStartOptions): Promise<InboxSt
   }
   let workerOverride: ConcreteWorkerKind | undefined;
   if (options.worker !== undefined) {
-    if (options.worker !== "native" && options.worker !== "codex" && options.worker !== "claude") {
-      throw new UsageError(`不支持的 --worker 值: ${options.worker}（可用: native, codex, claude）`);
+    if (options.worker !== "native" && options.worker !== "codex" && options.worker !== "claude" && options.worker !== "pi") {
+      throw new UsageError(`不支持的 --worker 值: ${options.worker}（可用: native, codex, claude, pi）`);
     }
     workerOverride = options.worker;
   }
@@ -155,6 +156,7 @@ export async function runInboxStart(options: InboxStartOptions): Promise<InboxSt
       observerFor,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
       ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
+      ...(options.piCommand ? { piCommand: options.piCommand } : {}),
       signal: controller.signal,
       budgetMinutes,
       ...(options.maxCostUsd !== undefined ? { maxCostUsd: options.maxCostUsd } : {}),

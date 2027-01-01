@@ -512,7 +512,7 @@ function InboxView({
     allowProtected?: string;
     allowNetwork: boolean;
     allowCommands?: string;
-    worker?: "native" | "codex" | "claude" | "default";
+    worker?: "native" | "codex" | "claude" | "pi" | "default";
   }) => Promise<void>;
 }) {
   const selected = batches.find((batch) => batch.id === selectedBatchId) ?? batches[0] ?? null;
@@ -526,7 +526,7 @@ function InboxView({
   const [batchProtected, setBatchProtected] = useState("");
   const [batchNetwork, setBatchNetwork] = useState(false);
   const [batchCommands, setBatchCommands] = useState("");
-  const [batchWorker, setBatchWorker] = useState<"default" | "native" | "codex" | "claude">("default");
+  const [batchWorker, setBatchWorker] = useState<"default" | "native" | "codex" | "claude" | "pi">("default");
   const [batchBusy, setBatchBusy] = useState(false);
   const addTodo = async () => {
     const goal = todoGoal.trim();
@@ -679,12 +679,13 @@ function InboxView({
                 <select
                   className="select compact"
                   value={batchWorker}
-                  onChange={(event) => setBatchWorker(event.target.value as "default" | "native" | "codex" | "claude")}
+                  onChange={(event) => setBatchWorker(event.target.value as "default" | "native" | "codex" | "claude" | "pi")}
                 >
                   <option value="default">默认</option>
                   <option value="native">native</option>
                   <option value="codex">codex</option>
                   <option value="claude">claude</option>
+                  <option value="pi">pi</option>
                 </select>
               </label>
             </div>
@@ -1259,7 +1260,7 @@ export function App() {
   convoyRef.current = convoy;
   const [convoyModalOpen, setConvoyModalOpen] = useState(false);
   const [convoyGoal, setConvoyGoal] = useState("");
-  const [convoyWorker, setConvoyWorker] = useState<"default" | "native" | "codex" | "claude">("default");
+  const [convoyWorker, setConvoyWorker] = useState<"default" | "native" | "codex" | "claude" | "pi">("default");
   const [convoyModel, setConvoyModel] = useState("");
   const [convoySubmitting, setConvoySubmitting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1736,7 +1737,7 @@ export function App() {
       allowProtected?: string;
       allowNetwork: boolean;
       allowCommands?: string;
-      worker?: "native" | "codex" | "claude" | "default";
+      worker?: "native" | "codex" | "claude" | "pi" | "default";
     }) => {
       const cwd = projectRef.current?.cwd;
       if (!cwd) return;
@@ -2273,12 +2274,13 @@ export function App() {
                 <select
                   className="select"
                   value={convoyWorker}
-                  onChange={(event) => setConvoyWorker(event.target.value as "default" | "native" | "codex" | "claude")}
+                  onChange={(event) => setConvoyWorker(event.target.value as "default" | "native" | "codex" | "claude" | "pi")}
                 >
                   <option value="default">配置默认（{project.workerDefault}）</option>
                   <option value="native">native</option>
                   <option value="codex">codex</option>
                   <option value="claude">claude</option>
+                  <option value="pi">pi</option>
                 </select>
               </label>
               <label className="inline-field">
@@ -2330,6 +2332,8 @@ export function App() {
                 <span className="mono">{project.models.codex}</span>
                 <span className="label">Claude</span>
                 <span className="mono">{project.models.claude}</span>
+                <span className="label">Pi</span>
+                <span className="mono">{project.models.pi}</span>
                 <span className="label">Test Author</span>
                 <span className="mono">{project.models.testAuthor}</span>
               </div>
