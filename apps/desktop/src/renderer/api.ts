@@ -9,6 +9,7 @@ export interface ProjectModels {
   driver: string;
   worker: string;
   codex: string;
+  claude: string;
   testAuthor: string;
 }
 
@@ -304,7 +305,7 @@ export class WorkbenchApi {
     return data.batches;
   }
 
-  startConvoy(body: { cwd: string; goal: string; worker?: "native" | "codex"; model?: string }): Promise<ConvoyRunDto> {
+  startConvoy(body: { cwd: string; goal: string; worker?: "native" | "codex" | "claude"; model?: string }): Promise<ConvoyRunDto> {
     return this.#request("/api/convoy/start", { method: "POST", body });
   }
 
@@ -344,7 +345,7 @@ export class WorkbenchApi {
     allowProtected?: string;
     allowNetwork?: boolean;
     allowCommands?: string;
-    worker?: "native" | "codex" | "default";
+    worker?: "native" | "codex" | "claude" | "default";
     model?: string;
   }): Promise<{ batchId: string }> {
     return this.#request("/api/inbox/start", { method: "POST", body });

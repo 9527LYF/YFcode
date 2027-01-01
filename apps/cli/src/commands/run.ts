@@ -46,6 +46,8 @@ export interface RunCommandOptions {
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   /** Test hook: override the codex executable used by the default codex worker runner. */
   codexCommand?: string;
+  /** Test hook: override the claude executable used by the default claude worker runner. */
+  claudeCommand?: string;
   /** Optional external cancellation signal (tests); SIGINT is wired to the same signal in interactive use. */
   signal?: AbortSignal;
 }
@@ -208,8 +210,8 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
 
   let workerOverride: ConcreteWorkerKind | undefined;
   if (options.worker !== undefined) {
-    if (options.worker !== "native" && options.worker !== "codex") {
-      throw new UsageError(`不支持的 --worker 值: ${options.worker}（可用: native, codex）`);
+    if (options.worker !== "native" && options.worker !== "codex" && options.worker !== "claude") {
+      throw new UsageError(`不支持的 --worker 值: ${options.worker}（可用: native, codex, claude）`);
     }
     workerOverride = options.worker;
   }
@@ -275,6 +277,7 @@ export async function runConvoyCommand(options: RunCommandOptions): Promise<RunC
       callbacks,
       observerFor,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
       signal: controller.signal,
     });
     write("\n");

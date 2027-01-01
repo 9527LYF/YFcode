@@ -6,6 +6,7 @@ import {
   ConfigError,
   DEFAULT_API_KEY_ENV,
   DEFAULT_BASE_URL,
+  DEFAULT_CODEX_MODEL,
   DEFAULT_MODEL,
   defaultConfig,
   loadConfig,
@@ -49,8 +50,31 @@ describe("loadConfig", () => {
     expect(config.provider["openai-compatible"].apiKeyEnv).toBe(DEFAULT_API_KEY_ENV);
     expect(config.models.driver).toBe(DEFAULT_MODEL);
     expect(config.models.worker).toBe(DEFAULT_MODEL);
+    expect(config.models.claude).toBe("inherit");
     expect(config.worker.default).toBe("native");
+    expect(config.limits.claudeTimeoutSec).toBe(1200);
     expect(config.retry).toEqual({ maxAutoRetries: 1, fallbackToNative: true });
+  });
+
+  it("accepts claude as the default worker and a Claude Code model override", () => {
+    const home = tempHome();
+    writeFileSync(
+      path.join(home, "config.yaml"),
+      [
+        "models:",
+        "  claude: claude-sonnet-4-5",
+        "worker:",
+        "  default: claude",
+        "limits:",
+        "  claudeTimeoutSec: 900",
+      ].join("\n"),
+      "utf8",
+    );
+    const config = loadConfig({ paths: resolveYfPaths({ env: { YF_HOME: home } }) });
+    expect(config.models.claude).toBe("claude-sonnet-4-5");
+    expect(config.models.codex).toBe(DEFAULT_CODEX_MODEL);
+    expect(config.worker.default).toBe("claude");
+    expect(config.limits.claudeTimeoutSec).toBe(900);
   });
 
   it("deep-merges a partial config over defaults", () => {

@@ -37,6 +37,7 @@ export interface ResumeCommandOptions {
   callbacks?: Partial<ConvoyCallbacks>;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
+  claudeCommand?: string;
   signal?: AbortSignal;
 }
 
@@ -104,6 +105,7 @@ export async function runResumeCommand(options: ResumeCommandOptions): Promise<R
       callbacks,
       observerFor,
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
       signal: controller.signal,
     });
     write("\n");

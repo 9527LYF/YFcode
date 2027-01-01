@@ -198,10 +198,12 @@ export interface RunHarnessOptions {
   planDecisions?: Array<{ approved: boolean; reason?: string }>;
   resultDecisions?: ResultDecision[];
   approver?: Approver;
-  workerOverride?: "native" | "codex";
-  extraWorkerRunners?: Partial<Record<"native" | "codex", WorkerRunner>>;
+  workerOverride?: "native" | "codex" | "claude";
+  extraWorkerRunners?: Partial<Record<"native" | "codex" | "claude", WorkerRunner>>;
   codexCommand?: string;
   codexTimeoutSec?: number;
+  claudeCommand?: string;
+  claudeTimeoutSec?: number;
   retry?: YfConfig["retry"];
   budget?: { maxMinutes?: number };
   testAuthorRunner?: TestAuthorRunner;
@@ -240,9 +242,11 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     paths: fixture.paths,
     config: {
       ...fixture.config,
-      ...(options.codexTimeoutSec !== undefined
-        ? { limits: { ...fixture.config.limits, codexTimeoutSec: options.codexTimeoutSec } }
-        : {}),
+      limits: {
+        ...fixture.config.limits,
+        ...(options.codexTimeoutSec !== undefined ? { codexTimeoutSec: options.codexTimeoutSec } : {}),
+        ...(options.claudeTimeoutSec !== undefined ? { claudeTimeoutSec: options.claudeTimeoutSec } : {}),
+      },
       ...(options.retry ? { retry: options.retry } : {}),
     },
     projectConfig: fixture.projectConfig,
@@ -254,6 +258,7 @@ export async function runConvoyHarness(fixture: ConvoyRepoFixture, options: RunH
     redactor: fixture.redactor,
     callbacks,
     ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+    ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
     ...(options.budget ? { budget: options.budget } : {}),
@@ -269,6 +274,7 @@ export const fakeWorkerRunner = (outcome: WorkerOutcome): WorkerRunner => ({
 });
 
 const fakeCodexScript = fileURLToPath(new URL("../../../fixtures/codex/fake-codex.mjs", import.meta.url));
+const fakeClaudeScript = fileURLToPath(new URL("../../../fixtures/claude/fake-claude.mjs", import.meta.url));
 
 /** Writes a fake `codex` wrapper (.cmd on Windows, executable shell script on POSIX) into `dir`. */
 export function createFakeCodexCommand(dir: string): string {
@@ -280,6 +286,20 @@ export function createFakeCodexCommand(dir: string): string {
   }
   const wrapper = path.join(dir, "fake-codex");
   writeFileSync(wrapper, `#!/bin/sh\nexec node "${fakeCodexScript}" "$@"\n`, "utf8");
+  chmodSync(wrapper, 0o755);
+  return wrapper;
+}
+
+/** Writes a fake `claude` wrapper (.cmd on Windows, executable shell script on POSIX) into `dir`. */
+export function createFakeClaudeCommand(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") {
+    const wrapper = path.join(dir, "fake-claude.cmd");
+    writeFileSync(wrapper, `@echo off\r\nnode "${fakeClaudeScript}" %*\r\n`, "utf8");
+    return wrapper;
+  }
+  const wrapper = path.join(dir, "fake-claude");
+  writeFileSync(wrapper, `#!/bin/sh\nexec node "${fakeClaudeScript}" "$@"\n`, "utf8");
   chmodSync(wrapper, 0o755);
   return wrapper;
 }

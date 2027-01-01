@@ -12,6 +12,7 @@ import { runRunsList, runRunsShow } from "../src/commands/runs.js";
 import type { LinePrompter } from "../src/terminal.js";
 import {
   ScriptedGateway,
+  createFakeClaudeCommand,
   createFakeCodexCommand,
   dispatchCall,
   fixCalcToolCall,
@@ -382,6 +383,62 @@ describe("yf run / yf runs (CLI layer)", () => {
       else process.env.FAKE_CODEX_MODE = previousMode;
       if (previousLog === undefined) delete process.env.FAKE_CODEX_LOG;
       else process.env.FAKE_CODEX_LOG = previousLog;
+    }
+  });
+
+  it("dispatches to the real Claude Code worker adapter via --worker claude (fake claude executable) and shows its version on the ResultCard", async () => {
+    const fixture = repo();
+    const fakeClaude = createFakeClaudeCommand(path.join(fixture.base, "fake-claude-bin"));
+    const previousMode = process.env.FAKE_CLAUDE_MODE;
+    const previousLog = process.env.FAKE_CLAUDE_LOG;
+    const previousKey = process.env.OPENCODE_API_KEY;
+    const fakeLog = path.join(fixture.base, "fake-claude-call.json");
+    process.env.FAKE_CLAUDE_MODE = "success";
+    process.env.FAKE_CLAUDE_LOG = fakeLog;
+    process.env.OPENCODE_API_KEY = "sk-canary-secret-123";
+    try {
+      const driver = new ScriptedGateway([
+        planSubmitCall(planDraft()),
+        dispatchCall(),
+        textEvents("Claude Worker 已修复并验证通过。"),
+      ]);
+      const prompter = new ScriptedPrompter(["y", "m"]);
+      const out = collector();
+      const result = await runConvoyCommand({
+        cwd: fixture.repo,
+        goal: "修复 add 函数",
+        env: envFor(fixture),
+        paths: fixture.paths,
+        isTTY: false,
+        prompter,
+        worker: "claude",
+        gatewayFor: (role) => (role === "driver" ? driver : new ScriptedGateway([])),
+        claudeCommand: fakeClaude,
+        write: out.write,
+        printError: out.printError,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(out.text).toContain("Worker: claude 2.1.358");
+      expect(out.text).toContain("VERIFIED");
+      expect(out.text).toContain("✓ test");
+      expect(out.text).toContain(`Run ${result.runId} 已完成`);
+      expect(driver.requests).toHaveLength(3);
+      expect(readFileSync(path.join(fixture.repo, "src", "calc.js"), "utf8")).toBe("exports.add = (a, b) => a - b;\n");
+      const call = JSON.parse(readFileSync(fakeLog, "utf8")) as {
+        args: string[];
+        prompt: string;
+        hasOpenCodeKey: boolean;
+      };
+      expect(call.hasOpenCodeKey).toBe(false);
+      expect(call.args).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]);
+      expect(call.prompt).toContain("修复 add 函数");
+    } finally {
+      if (previousMode === undefined) delete process.env.FAKE_CLAUDE_MODE;
+      else process.env.FAKE_CLAUDE_MODE = previousMode;
+      if (previousLog === undefined) delete process.env.FAKE_CLAUDE_LOG;
+      else process.env.FAKE_CLAUDE_LOG = previousLog;
+      if (previousKey === undefined) delete process.env.OPENCODE_API_KEY;
+      else process.env.OPENCODE_API_KEY = previousKey;
     }
   });
 

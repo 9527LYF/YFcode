@@ -1,6 +1,6 @@
 # YFcode S3 开发规划：先把 CLI 做成好用的 Agent Shell
 
-> 状态：S3.1/S3.2/S3.3/S3.4 已完成；Desktop-first（见 ADR-0007）
+> 状态：S3.1/S3.2/S3.3/S3.4/S3.5 已完成；Desktop-first（见 ADR-0007）
 > 前置：S2 完成（`6011f57`）。S3.1 先做 Agent 级 CLI；网页驾驶舱后移 S4。与 v4-plan §19 冲突处以本文为准。
 
 ## 1. 原则：CLI 是第一个前端，不是业务层
@@ -45,9 +45,17 @@
 
 - 桌面内 Convoy 全交互（PlanCard/ResultCard/Worker 审批/ask_user/活动流/中断）；Inbox todo add/remove 与 batch start；项目设置与 `.yf/policy.yaml` 白名单管理；Runs/Evidence/IntentMap/Attestation 浏览。
 
-### S3.5+（后续）
+### S3.5 · Claude Code 外部 Worker 适配器（已完成）
 
-- Codex app-server（审批往返、中断、steer）、Claude Code 适配器；
+- 新增 `@yfcode/adapter-claude`：`detectClaude` 版本探测；`ClaudeWorkerRunner` 以 `claude -p --output-format stream-json --verbose`（prompt 经 stdin）一次性运行，权限策略 `--dangerously-skip-permissions`（可用选项关闭）在隔离 attempt worktree 内执行；`ClaudeEventAccumulator` 归一化 `system.init`、`assistant`（text/tool_use）、`user`（tool_result）、`result`（usage/cost/is_error/subtype），未知/畸形行原样保留不抛错。
+- `workerKind` 扩展为 `native | codex | claude | auto`；Convoy、CLI（`yf run --worker claude`、`yf resume`、`yf inbox start --worker claude`）、桌面/本地服务（Convoy 启动与 Inbox 批量 Worker 下拉）全部接入；`worker.default` 可设为 `claude`；`auto` 跟随配置默认的具体 Worker。
+- 配置：`models.claude`（默认 `inherit` → 用 Claude Code 自身配置/模型；设具体模型才传 `--model`）、`limits.claudeTimeoutSec`（默认 1200）。
+- 可靠性：环境剥离无关凭据（如 `OPENCODE_API_KEY`）与宿主嵌套 Claude 运行时标记，保留 Claude 自有认证/配置环境变量；stderr 摘要进入错误信息；超时/取消杀进程树；自动重试 `fallbackToNative=true` 时同样覆盖外部 Claude Worker（合同仍为 `claude`，attempt/evidence 如实记录）。
+- 测试：`packages/adapter-claude/test/{parser,runner}.test.ts` + `packages/orchestrator/test/convoy-claude.test.ts` + CLI fake claude 用例；并用真实本机 `claude 2.1.358` 在临时仓库跑通 `yf run --worker claude`（verified → 合并集成分支）。
+
+### S3.6+（后续）
+
+- Codex app-server（审批往返、中断、steer）；
 - 试驾 2-lane、任意决策点 fork、能力卡/Fit Check/本地失败剧本；
 - S4 Web 驾驶舱：在同一 headless session/event 协议上做浏览器前端、`yf ui` 本地页面、证据/IntentMap/Attestation/Inbox 面板。
 

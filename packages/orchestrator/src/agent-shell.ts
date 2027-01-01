@@ -610,7 +610,7 @@ export class AgentShellSession {
           this.#emit({
             type: "notice",
             level: "info",
-            text: `当前模型：${this.#model}\n配置模型：driver=${this.#config.models.driver} worker=${this.#config.models.worker} codex=${this.#config.models.codex} testAuthor=${this.#config.models.testAuthor}`,
+            text: `当前模型：${this.#model}\n配置模型：driver=${this.#config.models.driver} worker=${this.#config.models.worker} codex=${this.#config.models.codex} claude=${this.#config.models.claude} testAuthor=${this.#config.models.testAuthor}`,
           });
         } else {
           try {

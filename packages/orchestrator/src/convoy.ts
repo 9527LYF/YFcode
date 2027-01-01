@@ -74,6 +74,7 @@ import {
   type CollectSubmissionResult,
 } from "@yfcode/workspace";
 import { CodexWorkerRunner } from "@yfcode/adapter-codex";
+import { ClaudeWorkerRunner } from "@yfcode/adapter-claude";
 import { buildFlightBriefing } from "./briefing.js";
 import { renderPlanCard, renderResultCard } from "./cards.js";
 import { buildDriverSystemPrompt } from "./prompts.js";
@@ -151,9 +152,11 @@ export interface RunConvoyOptions {
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   /** Override the codex executable (tests use a fake script); defaults to `codex`. */
   codexCommand?: string;
+  /** Override the Claude Code executable (tests use a fake script); defaults to `claude`. */
+  claudeCommand?: string;
   /** Optional cancellation signal (CLI wires SIGINT to it): aborts model calls, workers, subprocesses and tools. */
   signal?: AbortSignal;
-  /** Extra worker runners, e.g. codex added in M4. Native is always available. */
+  /** Extra worker runner overrides keyed by worker kind; native/codex/claude are always wired by default. */
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
   /** When present, plan/result/approval decisions are made automatically inside this ceiling; outside it the run stops with needsYouReason. */
   unattended?: UnattendedOptions;
@@ -466,7 +469,19 @@ class ConvoySession {
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
       ...(workerObserver ? { observer: workerObserver } : {}),
     });
-    this.#runners = { native: nativeRunner, codex: codexRunner, ...options.extraWorkerRunners };
+    const claudeModel = options.config.models.claude.trim();
+    const claudeModelOption =
+      claudeModel.length > 0 && claudeModel.toLowerCase() !== "inherit" ? { model: claudeModel } : {};
+    const claudeRunner = new ClaudeWorkerRunner({
+      artifacts,
+      redactor: options.redactor,
+      sessionsDir: options.paths.sessionsDir,
+      timeoutMs: options.config.limits.claudeTimeoutSec * 1000,
+      ...claudeModelOption,
+      ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
+      ...(workerObserver ? { observer: workerObserver } : {}),
+    });
+    this.#runners = { native: nativeRunner, codex: codexRunner, claude: claudeRunner, ...options.extraWorkerRunners };
   }
 
   async run(): Promise<ConvoyResult> {
@@ -934,8 +949,12 @@ class ConvoySession {
   #resolveWorkerKind(requested?: WorkerKind): ConcreteWorkerKind {
     const configuredDefault: WorkerKind = this.#options.config.worker.default;
     let kind: WorkerKind = this.#options.workerOverride ?? requested ?? configuredDefault;
-    if (kind === "auto") kind = configuredDefault === "codex" ? "codex" : "native";
-    return kind === "codex" ? "codex" : "native";
+    if (kind === "auto") {
+      kind = configuredDefault === "codex" ? "codex" : configuredDefault === "claude" ? "claude" : "native";
+    }
+    if (kind === "codex") return "codex";
+    if (kind === "claude") return "claude";
+    return "native";
   }
 
   async #prepareReproBaseline(
@@ -2026,7 +2045,9 @@ class ConvoySession {
         flightAttempt.evidenceId = evidence.id;
       }
       const nextWorker: ConcreteWorkerKind =
-        contract.worker.kind === "codex" && this.#options.config.retry.fallbackToNative ? "native" : workerKind;
+        (contract.worker.kind === "codex" || contract.worker.kind === "claude") && this.#options.config.retry.fallbackToNative
+          ? "native"
+          : workerKind;
       const retryIndex = retriesUsed + 1;
       this.#autoRetriesUsed.set(contract.taskId, retryIndex);
       this.#flight.decisions.push({
@@ -2391,6 +2412,7 @@ export interface ResumeConvoyOptions {
   callbacks: ConvoyCallbacks;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
+  claudeCommand?: string;
   signal?: AbortSignal;
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
 }
@@ -2435,6 +2457,7 @@ export async function runConvoyResume(options: ResumeConvoyOptions): Promise<Con
       callbacks: options.callbacks,
       ...(options.observerFor ? { observerFor: options.observerFor } : {}),
       ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+      ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
     };

@@ -507,3 +507,34 @@ S2.1–S2.5 已按 ADR-0005 全部实现并独立提交推送：L1 baseline repr
   - `apps/desktop/test/state.test.ts` 3 个用例：Chat reducer/审批快捷键 + Convoy activity 合并、工具状态、Plan interaction、finished 状态。
 - Vite 构建成功（renderer JS 约 287KB / CSS 29KB）。
 - **Electron 启动 smoke**：加载新界面成功，页面文本包含 `Convoy 车队` 导航、会话、对话、运行状态/快捷命令/项目面板，17 个按钮，`hasBrand=true`，正常自动退出。
+
+## S3.5 · Claude Code 外部 Worker 适配器（2026-12-30）— 完成
+
+**交付**
+
+- 新增 `@yfcode/adapter-claude`：
+  - `detect.ts`：`detectClaude` 执行 `claude --version` 解析版本（实测 `2.1.358 (Claude Code)` → `2.1.358`），缺失/超时/非 0 退出返回可读错误。
+  - `parser.ts`：`ClaudeEventAccumulator` 增量解析 `claude -p --output-format stream-json --verbose` JSONL：`system.init`（session/model）、`assistant`（text/tool_use，忽略 thinking）、`user`（tool_result，支持字符串或 text block 数组）、`result`（subtype/is_error/usage/cache tokens/total_cost_usd）；未知事件与畸形行原样保留在 `rawUnknownLines` 并计数，永不抛错；任意分片与末行无换行均正确处理。
+  - `runner.ts`：`ClaudeWorkerRunner` 以 `claude -p --output-format stream-json --verbose [--model <id>] [--dangerously-skip-permissions]` 一次性运行，prompt 经 stdin 传入（避开 Windows `.cmd` 多行参数限制），cwd 为隔离 attempt worktree。`buildClaudePrompt` 注入冻结合同、allowedPaths、mustNotEdit、权限信封、L1 repro / L2 门禁、brief 与打回 feedback。归一化事件写入独立 SessionLog（`claude.event`，脱敏），原始 stdout/stderr/prompt 入 ArtifactStore（`rawLogRef`），工具事件桥接 `AgentObserver`。`claudeChildEnv` 剥离 `OPENCODE_API_KEY` 等无关凭据及宿主 `CLAUDECODE`/`CLAUDE_CODE_ENTRYPOINT`/`CLAUDE_CODE_SSE_PORT`/`CLAUDE_CODE_AGENT`/`CLAUDE_CODE_PARENT_SESSION_ID` 运行时标记，保留 Claude 自有 `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN`/`CLAUDE_CODE_OAUTH_TOKEN`/`CLAUDE_CONFIG_DIR`。stderr 摘要并入非 0 退出错误；超时/取消杀进程树（POSIX 进程组、Windows `taskkill /T /F`）；`--model` 仅在 `models.claude` 非 `inherit` 时传入；`skipPermissions` 可关闭（默认开启）。
+- 合同/配置：`concreteWorkerKindSchema` 与 `workerKindSchema` 增加 `claude`；`models.claude` 默认 `"inherit"`（沿用 Claude Code 自身配置/模型）；`limits.claudeTimeoutSec` 默认 1200；`worker.default` 可设为 `claude`；`#resolveWorkerKind` 中 `auto` 跟随配置默认具体 Worker（`codex`/`claude`，否则 `native`）；自动重试 `fallbackToNative=true` 时外部 `claude` Worker 失败同样优先回退 `native`（合同不改）。
+- 编排/入口：`ConvoySession`/`runConvoyResume`/`runBatch` 默认装配 `native/codex/claude` 三个 runner（测试可通过 `claudeCommand` 注入）；CLI `yf run --worker claude`、`yf resume`、`yf inbox start --worker claude`、Agent Shell `/model` 状态、Driver 提示词（`workerKind` 可 native/codex/claude）全部更新；`apps/server` Convoy/Inbox worker 校验接受 `claude`；Desktop Convoy 启动弹窗、Inbox 批量表单 Worker 下拉新增 `claude`，项目设置显示 `models.claude`。
+- 测试 double：`fixtures/claude/fake-claude.mjs` 支持 `FAKE_CLAUDE_MODE=success|out-of-range|no-change|exit1|error-result|timeout`，通过 `FAKE_CLAUDE_LOG` 记录 args/prompt/cwd、是否泄漏 `OPENCODE_API_KEY` 与 Claude 运行时标记。
+
+**验证**
+
+- `pnpm typecheck`（根 + desktop）通过。
+- `pnpm test`：46 个测试文件、**279 通过 / 1 跳过（280）**。
+  - `packages/adapter-claude/test/parser.test.ts`（4）：完整成功流归一化 + usage/cost；任意分片/无尾换行；畸形/未知事件不抛错（含各类 tool_use input 与 tool_result 文本块聚合）；错误 result/api_error_status/usage 回退。
+  - `packages/adapter-claude/test/runner.test.ts`（11）：`claudeChildEnv` 凭据/运行时标记处理；`detectClaude`；fake claude 成功链路（事件、observer、summary、tokens 100/20、args/cwd/prompt、环境清理、SessionLog/artifact）；具体模型传 `--model` 与 `skipPermissions:false`；越界改动仍 done（交由验证器判范围）；exit1 stderr 错误详情；exit-0 + error result 判 failed 且保留 tokens 10/2；超时杀进程树；CLI 缺失可读报错；运行中 abort→cancelled；预取消短路。
+  - `packages/orchestrator/test/convoy-claude.test.ts`（8）：fake claude 经真实 Convoy 编排 executed→独立验证 test exit 0→verified→merge 集成分支（主检出未动、Worker `claude 2.1.358`、tokens 100/20、SessionLog 脱敏）；`worker.default=claude` 时 `workerKind=auto` 解析为 claude；越界→needs_review；exit1→error；error result→error（tokens 10/2）；`limits.claudeTimeoutSec=1` 超时→error；缺失 CLI→error；exit1 后按 `retry` 自动回退 native 重试并 verified（合同仍 claude，attempt 记录 claude/error + native/verified）。
+  - `apps/cli/test/run.test.ts` 新增 `--worker claude` fake claude 全流程（ResultCard 显示 `Worker: claude 2.1.358`、VERIFIED、`✓ test`、合并完成、主检出未动）；`packages/core/test/config.test.ts` 新增 `worker.default: claude`、`models.claude` 与 `claudeTimeoutSec` 配置解析用例。
+- **真实 Claude Code smoke（本机 `claude 2.1.358`，`models.claude=inherit` 沿用本机 Claude 配置；临时仓库 + 临时 YF_HOME，不触碰 D:\YFcode）**：
+  - 运行 `yf run --worker claude "修复 src/calc.js 的 add 函数（当前是减法），让 tests/calc.test.js 通过；只修改 src/calc.js。"`，真实 Driver `deepseek-v4.1-flash` 只读调研后 PlanCard 显示 **Worker：claude** 与 L1 repro（基线红 exit 1）→ 用户 `y` 确认。
+  - Claude Code 实际执行并流式回传 `Read`、`Edit`、`Bash`×2 工具事件 → 总结说明仅修改 `src/calc.js:1`（`a - b` → `a + b`）、测试输出 `calc tests passed` → 独立验证器 `test` exit 0（182ms）→ **VERIFIED**（`attempt_5b795455fc42`，`evidence_2fde2753b4fc`）；ResultCard 显示 `Worker: claude 2.1.358`，Worker tokens 12730 in / 487 out，Driver 23283 in / 1312 out，wall 72.5s / humanWait 33.4s / active 39.1s。
+  - 用户 `m` 合并到集成分支 `yf/integration/9c99`（Run `run_9c99f09ee8ca` 完成）；核对临时仓库主检出 `src/calc.js` 仍为 `a - b`（未被触碰）、`git status --short` 干净，集成分支 `src/calc.js` 为 `a + b`。
+
+**决定与边界**
+
+- `models.claude` 默认 `inherit`：Claude Code 的认证/模型路由方式与 Codex 不同（本机 Claude 配置为自有 provider/model，例如 `opencode-go/glm-5.3`），强行默认传 `models.worker` 的 DeepSeek id 可能不被 Claude Code 识别；需要指定模型时设 `models.claude: <model-id>` 即可传 `--model`。
+- Claude Code Worker 是一次性 headless 适配器：`--dangerously-skip-permissions` 不提供 OS 级隔离，依赖 attempt worktree 隔离 + 独立验证器 + 范围检查（越界判 needs_review）兜底；不支持运行中审批转发/steer/交互式 `claude` resume，只应在可信本机仓库使用。Codex app-server 的审批往返/中断/steer 留待后续。
+- Claude 自身 session id 保留在 `claude.event` 与 `session.closed.claudeSessionId` 中；YF 的 `outcome.sessionId` 仍使用本地 `session_*` 以保持 SessionLog 文件命名与 Codex 适配器一致。

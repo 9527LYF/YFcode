@@ -124,6 +124,7 @@ export interface RunBatchOptions {
   redactor: Redactor;
   observerFor?: (role: "driver" | "worker") => AgentObserver | undefined;
   codexCommand?: string;
+  claudeCommand?: string;
   signal?: AbortSignal;
   extraWorkerRunners?: Partial<Record<ConcreteWorkerKind, WorkerRunner>>;
   testAuthorRunner?: TestAuthorRunner;
@@ -480,6 +481,7 @@ export async function runBatch(options: RunBatchOptions): Promise<RunBatchResult
           callbacks: UNATTENDED_STUB_CALLBACKS,
           ...(options.observerFor ? { observerFor: options.observerFor } : {}),
           ...(options.codexCommand ? { codexCommand: options.codexCommand } : {}),
+          ...(options.claudeCommand ? { claudeCommand: options.claudeCommand } : {}),
           ...(options.extraWorkerRunners ? { extraWorkerRunners: options.extraWorkerRunners } : {}),
           ...(options.testAuthorRunner ? { testAuthorRunner: options.testAuthorRunner } : {}),
           signal: combinedSignal,
